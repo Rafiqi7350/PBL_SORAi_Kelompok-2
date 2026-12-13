@@ -132,4 +132,18 @@ class Order extends Model
     {
         return (float) $this->items->sum('quantity_remaining');
     }
+
+    /**
+     * Ambil kode pendek unik dari bagian acak UUIDv7 (suffix), bukan prefix timestamp.
+     */
+    public static function shortCode(?string $id, int $length = 8): string
+    {
+        $hex = strtoupper(str_replace('-', '', (string) $id));
+
+        if ($hex === '') {
+            return '';
+        }
+
+        return substr($hex, -$length);
+    }
 }
