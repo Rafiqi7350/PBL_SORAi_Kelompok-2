@@ -310,7 +310,7 @@ class PengirimanController extends Controller
         $notes = $request->input('tracking_notes') ?: $defaultNotes;
 
         DB::transaction(function () use ($order, $batch1, $notes) {
-            $orderCode = strtoupper(substr($order->id, 0, 8));
+            $orderCode = Order::shortCode((string) $order->id);
 
             $batch1->update([
                 'shipped_at' => now(),
@@ -381,7 +381,7 @@ class PengirimanController extends Controller
         $notes = $request->input('tracking_notes') ?: 'Pengiriman Kloter 2: Pemenuhan sisa barang Backorder.';
 
         DB::transaction(function () use ($order, $totalRemaining, $notes) {
-            $orderCode = strtoupper(substr($order->id, 0, 8));
+            $orderCode = Order::shortCode((string) $order->id);
 
             $shipment2 = ShipmentConfirmation::create([
                 'order_id' => $order->id,

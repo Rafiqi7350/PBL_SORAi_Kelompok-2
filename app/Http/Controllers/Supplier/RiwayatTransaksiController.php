@@ -70,8 +70,10 @@ class RiwayatTransaksiController extends Controller
 
         // Filter Pencarian: No. Invoice atau Nama Mitra UMKM
         if (! empty($search)) {
-            $tableQuery->where(function ($q) use ($search) {
+            $cleanToken = strtolower(str_replace(['INV/', 'inv/', '/B1', '/b1', '/B2', '/b2'], '', $search));
+            $tableQuery->where(function ($q) use ($search, $cleanToken) {
                 $q->where('invoice_number', 'ilike', "%{$search}%")
+                    ->orWhereRaw('LOWER(CAST(order_id AS TEXT)) LIKE ?', ["%{$cleanToken}%"])
                     ->orWhereHas('order.partnership.umkm', function ($uq) use ($search) {
                         $uq->where('business_name', 'ilike', "%{$search}%")
                             ->orWhere('owner_name', 'ilike', "%{$search}%");
@@ -147,8 +149,8 @@ class RiwayatTransaksiController extends Controller
 
         return [
             'id' => (string) $payment->id,
-            'invoice_number' => $payment->invoice_number ?: ('INV/'.strtoupper(substr((string) ($order?->id ?? $payment->id), 0, 8)).'/B'.($payment->shipment_batch ?? 1)),
-            'order_code' => 'ORD-'.$carbonDate->format('Y').'-'.strtoupper(substr((string) ($order?->id ?? $payment->id), 0, 6)),
+            'invoice_number' => $payment->resolvedInvoiceNumber(),
+            'order_code' => $payment->resolvedOrderCode(),
             'date' => $carbonDate->locale('id')->translatedFormat('d M Y'),
             'time' => $carbonDate->format('H:i').' WIB',
             'customer_name' => $umkm?->business_name ?: ($umkm?->owner_name ?: 'Mitra UMKM B2B'),

@@ -218,6 +218,11 @@
                 return;
             }
 
+            // Di portal pemasok, konfirmasi otomatis hanya berlaku untuk menu Kelola Stok (/supplier/katalog)
+            if (action.includes('/supplier/') && !action.includes('/supplier/katalog')) {
+                return;
+            }
+
             // 2. Aksi Hapus (Delete)
             if (spoofedMethod === 'DELETE' || form.dataset.confirmType === 'delete') {
                 e.preventDefault();

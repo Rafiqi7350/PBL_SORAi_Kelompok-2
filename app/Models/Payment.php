@@ -53,4 +53,31 @@ class Payment extends Model
     {
         return in_array(strtoupper((string) $this->payment_status), ['PAID', 'SETTLEMENT', 'CAPTURE', 'SUCCESS', 'LUNAS']);
     }
+
+    /**
+     * Kembalikan nomor invoice unik; ganti format lama berbasis prefix timestamp UUIDv7 jika masih tersimpan.
+     */
+    public function resolvedInvoiceNumber(): string
+    {
+        $orderId = (string) ($this->order_id ?? $this->id);
+        $batch = (int) ($this->shipment_batch ?? 1);
+        $legacyPrefix = 'INV/'.strtoupper(substr($orderId, 0, 8)).'/B'.$batch;
+
+        if ($this->invoice_number && strtoupper((string) $this->invoice_number) !== $legacyPrefix) {
+            return (string) $this->invoice_number;
+        }
+
+        return 'INV/'.Order::shortCode($orderId).'/B'.$batch;
+    }
+
+    /**
+     * Kembalikan kode pesanan unik dengan tahun pembuatan.
+     */
+    public function resolvedOrderCode(): string
+    {
+        $year = $this->created_at ? $this->created_at->format('Y') : date('Y');
+        $orderId = (string) ($this->order_id ?? $this->id);
+
+        return 'ORD-'.$year.'-'.Order::shortCode($orderId, 6);
+    }
 }
