@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\UmkmProfile;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Hash;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -352,5 +353,120 @@ class AdminDashboardModerationTest extends TestCase
 
         $allIds = collect($items)->pluck('id')->all();
         $this->assertSame(array_unique($allIds), $allIds);
+    }
+
+    // UT-ADM-DSH-06: Status akun berubah menjadi rejected dan alasan penolakan tersimpan
+    public function test_admin_can_reject_pending_user_with_mandatory_reason(): void
+    {
+        $admin = User::create([
+            'email' => 'admin@sorai.id',
+            'password' => Hash::make('password123'),
+            'role' => 'admin',
+            'status' => 'active',
+        ]);
+
+        $pendingUser = User::create([
+            'email' => 'calonmitra@example.com',
+            'password' => Hash::make('password123'),
+            'role' => 'umkm',
+            'status' => 'pending',
+        ]);
+
+        $this->actingAs($admin);
+
+        // Menolak akun tanpa alasan penolakan wajib ditolak validasinya
+        $missingReasonResponse = $this->patch("/admin/users/{$pendingUser->id}/status", [
+            'status' => 'rejected',
+        ]);
+        $missingReasonResponse->assertSessionHasErrors(['rejection_reason']);
+        $this->assertSame('pending', $pendingUser->fresh()->status);
+
+        // Menolak akun dengan alasan penolakan valid berhasil tersimpan
+        $reason = 'Dokumen izin usaha tidak lengkap dan sulit diverifikasi.';
+        $response = $this->patch("/admin/users/{$pendingUser->id}/status", [
+            'status' => 'rejected',
+            'rejection_reason' => $reason,
+        ]);
+
+        $response->assertRedirect(route('admin.dashboard', ['tab' => 'users']));
+
+        $this->assertDatabaseHas('users', [
+            'id' => $pendingUser->id,
+            'status' => 'rejected',
+            'rejection_reason' => $reason,
+        ]);
+    }
+
+    // UT-ADM-DSH-07: Nilai status di luar daftar valid (pending/active/rejected) ditolak
+    public function test_admin_status_update_rejects_invalid_status_enum(): void
+    {
+        $admin = User::create([
+            'email' => 'admin@sorai.id',
+            'password' => Hash::make('password123'),
+            'role' => 'admin',
+            'status' => 'active',
+        ]);
+
+        $user = User::create([
+            'email' => 'targetuser@example.com',
+            'password' => Hash::make('password123'),
+            'role' => 'supplier',
+            'status' => 'pending',
+        ]);
+
+        $this->actingAs($admin);
+
+        $response = $this->patch("/admin/users/{$user->id}/status", [
+            'status' => 'superuser_approved',
+        ]);
+
+        $response->assertSessionHasErrors(['status']);
+        $this->assertSame('pending', $user->fresh()->status);
+    }
+
+    // UT-ADM-DSH-08: Kolom verifier dan waktu moderasi tercatat akurat di database
+    public function test_admin_verification_records_verifier_id_and_timestamp(): void
+    {
+        $frozenTime = Carbon::create(2026, 11, 3, 10, 30, 0);
+        Carbon::setTestNow($frozenTime);
+
+        try {
+            $admin = User::create([
+                'email' => 'verifier.admin@sorai.id',
+                'password' => Hash::make('password123'),
+                'role' => 'admin',
+                'status' => 'active',
+            ]);
+
+            $pendingUser = User::create([
+                'email' => 'verified.supplier@example.com',
+                'password' => Hash::make('password123'),
+                'role' => 'supplier',
+                'status' => 'pending',
+            ]);
+
+            $this->actingAs($admin);
+
+            $response = $this->patch("/admin/users/{$pendingUser->id}/status", [
+                'status' => 'active',
+            ]);
+
+            $response->assertRedirect(route('admin.dashboard', ['tab' => 'users']));
+
+            $pendingUser->refresh();
+            $this->assertSame('active', $pendingUser->status);
+            $this->assertSame($admin->id, $pendingUser->verifier_id);
+            $this->assertNotNull($pendingUser->verified_at);
+            $this->assertTrue($pendingUser->verified_at->equalTo($frozenTime));
+
+            $this->assertDatabaseHas('users', [
+                'id' => $pendingUser->id,
+                'status' => 'active',
+                'verifier_id' => $admin->id,
+                'verified_at' => $frozenTime->toDateTimeString(),
+            ]);
+        } finally {
+            Carbon::setTestNow();
+        }
     }
 }

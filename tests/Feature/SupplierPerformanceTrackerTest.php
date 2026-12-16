@@ -239,4 +239,115 @@ class SupplierPerformanceTrackerTest extends TestCase
             'supplier_id' => $this->supplier->id,
         ]);
     }
+
+    // UT-REL-12: Persentase pengiriman tepat waktu pemasok dihitung akurat
+    public function test_supplier_on_time_delivery_rate_calculation(): void
+    {
+        for ($i = 1; $i <= 4; $i++) {
+            $deliveryDate = Carbon::today()->subDays($i);
+
+            $order = Order::create([
+                'partnership_id' => $this->partnership->id,
+                'order_date' => $deliveryDate->toDateString(),
+                'order_status' => Order::STATUS_COMPLETED,
+                'total_amount' => 1500000,
+                'delivery_date' => $deliveryDate->toDateString(),
+            ]);
+
+            OrderItem::create([
+                'order_id' => $order->id,
+                'supplier_product_id' => $this->product->id,
+                'quantity' => 50,
+                'quantity_delivered' => 50,
+                'unit_price' => 30000,
+                'subtotal' => 1500000,
+            ]);
+
+            // 3 tepat waktu (<= 08:30), 1 terlambat (10:00) -> OTD 75%
+            ShipmentConfirmation::create([
+                'order_id' => $order->id,
+                'shipment_batch' => 1,
+                'fulfillment_status' => 'fulfilled',
+                'shipped_at' => $deliveryDate->copy()->setTime(6, 0, 0),
+                'received_at' => $i <= 3
+                    ? $deliveryDate->copy()->setTime(8, 0, 0)
+                    : $deliveryDate->copy()->setTime(10, 0, 0),
+            ]);
+        }
+
+        $score = app(SupplierPerformanceTrackerService::class)->calculate($this->supplier);
+
+        $this->assertEquals(75.0, (float) $score->metrics_breakdown['delivery']['otd_rate']);
+        $this->assertSame(4, $score->metrics_breakdown['total_shipments']);
+    }
+
+    // UT-REL-13: Tingkat pemenuhan kuantitas memperhitungkan backorder/pengurangan
+    public function test_supplier_order_fill_rate_accounts_for_backorders(): void
+    {
+        $deliveryDate1 = Carbon::today()->subDays(2);
+        $orderFull = Order::create([
+            'partnership_id' => $this->partnership->id,
+            'order_date' => $deliveryDate1->toDateString(),
+            'order_status' => Order::STATUS_COMPLETED,
+            'total_amount' => 3000000,
+            'delivery_date' => $deliveryDate1->toDateString(),
+        ]);
+
+        OrderItem::create([
+            'order_id' => $orderFull->id,
+            'supplier_product_id' => $this->product->id,
+            'quantity' => 100,
+            'quantity_delivered' => 100,
+            'unit_price' => 30000,
+            'subtotal' => 3000000,
+        ]);
+
+        $deliveryDate2 = Carbon::today()->subDay();
+        $orderBackorder = Order::create([
+            'partnership_id' => $this->partnership->id,
+            'order_date' => $deliveryDate2->toDateString(),
+            'order_status' => Order::STATUS_BACKORDER_PENDING,
+            'total_amount' => 3000000,
+            'delivery_date' => $deliveryDate2->toDateString(),
+        ]);
+
+        OrderItem::create([
+            'order_id' => $orderBackorder->id,
+            'supplier_product_id' => $this->product->id,
+            'quantity' => 100,
+            'quantity_delivered' => 60,
+            'unit_price' => 30000,
+            'subtotal' => 3000000,
+        ]);
+
+        // Fill rate = (100 + 60) / (100 + 100) = 80.0%, Backorder rate = 1 / 2 = 50.0%
+        $score = app(SupplierPerformanceTrackerService::class)->calculate($this->supplier);
+
+        $this->assertEquals(80.0, (float) $score->metrics_breakdown['fulfillment']['fill_rate']);
+        $this->assertEquals(50.0, (float) $score->metrics_breakdown['fulfillment']['backorder_rate']);
+    }
+
+    // UT-REL-14: Koleksi kosong mengembalikan nilai 0 tanpa error
+    public function test_performance_service_handles_empty_order_collection(): void
+    {
+        $emptySupplierUser = User::factory()->create(['role' => 'supplier', 'status' => 'active']);
+        $emptySupplier = SupplierProfile::create([
+            'user_id' => $emptySupplierUser->id,
+            'company_name' => 'CV Pemasok Baru Kosong',
+            'owner_name' => 'Pak Andi',
+            'phone' => '081211112222',
+            'warehouse_address' => 'Gudang Baru',
+        ]);
+
+        $score = app(SupplierPerformanceTrackerService::class)->calculate($emptySupplier);
+
+        $this->assertSame(SupplierPerformanceScore::GRADE_UNRATED, $score->grade);
+        $this->assertTrue($score->metrics_breakdown['is_cold_start']);
+        $this->assertSame(0, $score->metrics_breakdown['total_shipments']);
+        $this->assertEquals(0.0, (float) $score->metrics_breakdown['delivery']['avg_delay_hours']);
+        $this->assertSame(0, $score->metrics_breakdown['delivery']['severe_delays_count']);
+        $this->assertEquals(0.0, (float) $score->metrics_breakdown['fulfillment']['backorder_rate']);
+        $this->assertEquals(0.0, (float) $score->metrics_breakdown['fulfillment']['cancellation_rate']);
+        $this->assertSame(0, $score->metrics_breakdown['quality']['total_reviews']);
+    }
 }

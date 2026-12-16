@@ -18,6 +18,9 @@ class User extends Authenticatable
         'password',
         'role',
         'status',
+        'rejection_reason',
+        'verifier_id',
+        'verified_at',
     ];
 
     protected $hidden = [
@@ -25,10 +28,25 @@ class User extends Authenticatable
         'remember_token',
     ];
 
+    /**
+     * Cegah perubahan role melalui mass assignment pada akun yang sudah tersimpan.
+     *
+     * @param  array<string, mixed>  $attributes
+     */
+    public function fill(array $attributes): static
+    {
+        if ($this->exists) {
+            unset($attributes['role'], $attributes['is_admin']);
+        }
+
+        return parent::fill($attributes);
+    }
+
     protected function casts(): array
     {
         return [
             'email_verified_at' => 'datetime',
+            'verified_at' => 'datetime',
             'password' => 'hashed',
         ];
     }

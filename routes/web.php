@@ -133,6 +133,7 @@ Route::prefix('supplier')->name('supplier.')->middleware(EnsureUserIsSupplier::c
     Route::post('/pengiriman/{order}/kirim-backorder', [SupplierPengirimanController::class, 'kirimBackorder'])->name('pengiriman.kirim-backorder');
 
     Route::get('/riwayat-transaksi', [RiwayatTransaksiController::class, 'index'])->name('riwayat-transaksi.index');
+    Route::get('/riwayat-transaksi/export', [RiwayatTransaksiController::class, 'exportCsv'])->name('riwayat-transaksi.export');
 
     Route::get('/contract-monitoring', [ContractMonitoringController::class, 'index'])->name('contract-monitoring.index');
     Route::get('/contract-monitoring/{partnership}', [ContractMonitoringController::class, 'show'])->name('contract-monitoring.show');

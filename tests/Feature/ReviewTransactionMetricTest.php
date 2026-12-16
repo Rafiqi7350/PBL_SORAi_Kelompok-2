@@ -327,4 +327,200 @@ class ReviewTransactionMetricTest extends TestCase
         $response3->assertOk();
         $this->assertEquals(0, $response3->viewData('pendingReviewCount'));
     }
+
+    // UT-REV-05: Ulasan ditolak jika status order belum SELESAI
+    public function test_review_cannot_be_submitted_for_order_not_yet_completed(): void
+    {
+        $this->actingAs($this->umkmUser);
+
+        $shippedOrder = Order::create([
+            'partnership_id' => $this->partnership->id,
+            'order_date' => now()->toDateString(),
+            'delivery_date' => now()->toDateString(),
+            'total_amount' => 500000,
+            'order_status' => Order::STATUS_SHIPPED,
+        ]);
+
+        $response = $this->postJson("/umkm/pemesanan/{$shippedOrder->id}/ulasan", [
+            'rating' => 5,
+            'review' => 'Mencoba memberi ulasan sebelum pesanan selesai.',
+        ]);
+
+        $response->assertStatus(422)->assertJson([
+            'success' => false,
+        ]);
+
+        $this->assertDatabaseMissing('order_reviews', [
+            'order_id' => $shippedOrder->id,
+        ]);
+    }
+
+    // UT-REV-06: UMKM lain ditolak mengubah ulasan milik UMKM lain
+    public function test_umkm_cannot_edit_review_owned_by_another_umkm(): void
+    {
+        OrderReview::create([
+            'order_id' => $this->completedOrder->id,
+            'umkm_id' => $this->umkmProfile->id,
+            'supplier_id' => $this->supplierProfile->id,
+            'rating' => 5,
+            'review' => 'Kualitas sangat baik dan tepat waktu.',
+        ]);
+
+        $otherUmkmUser = User::create([
+            'email' => 'umkm.other.review@example.com',
+            'password' => Hash::make('password123'),
+            'role' => 'umkm',
+            'status' => 'active',
+        ]);
+
+        UmkmProfile::create([
+            'user_id' => $otherUmkmUser->id,
+            'business_name' => 'Warung Pihak Lain',
+            'owner_name' => 'Rudi',
+            'phone' => '081234567999',
+            'address' => 'Jl. Semeru No. 11',
+        ]);
+
+        $this->actingAs($otherUmkmUser);
+
+        $response = $this->postJson("/umkm/pemesanan/{$this->completedOrder->id}/ulasan", [
+            'rating' => 1,
+            'review' => 'Ulasan diubah oleh pihak yang tidak berhak.',
+        ]);
+
+        $response->assertForbidden();
+
+        $this->assertDatabaseHas('order_reviews', [
+            'order_id' => $this->completedOrder->id,
+            'rating' => 5,
+            'review' => 'Kualitas sangat baik dan tepat waktu.',
+        ]);
+    }
+
+    // UT-TRX-04: Riwayat transaksi pemasok hanya memuat data miliknya sendiri
+    public function test_supplier_transaction_history_only_returns_own_records(): void
+    {
+        $otherSupplierUser = User::create([
+            'email' => 'supplier.other.trx@example.com',
+            'password' => Hash::make('password123'),
+            'role' => 'supplier',
+            'status' => 'active',
+        ]);
+
+        $otherSupplier = SupplierProfile::create([
+            'user_id' => $otherSupplierUser->id,
+            'company_name' => 'CV Pemasok Lain',
+            'owner_name' => 'Pak Anton',
+            'phone' => '085700001111',
+            'warehouse_address' => 'Jl. Industri No. 99',
+            'max_capacity' => '5 Ton / Minggu',
+            'delivery_area' => 'Surabaya',
+        ]);
+
+        $otherPartnership = Partnership::create([
+            'umkm_id' => $this->umkmProfile->id,
+            'supplier_id' => $otherSupplier->id,
+            'submission_details' => 'Kontrak Pemasok Lain',
+            'status' => 'active',
+        ]);
+
+        $otherOrder = Order::create([
+            'partnership_id' => $otherPartnership->id,
+            'order_date' => now()->toDateString(),
+            'delivery_date' => now()->toDateString(),
+            'total_amount' => 9500000,
+            'order_status' => Order::STATUS_COMPLETED,
+        ]);
+
+        Payment::create([
+            'order_id' => $otherOrder->id,
+            'shipment_batch' => 1,
+            'invoice_number' => 'INV-OTHER-SUPPLIER-999',
+            'amount' => 9500000,
+            'payment_status' => 'PAID',
+        ]);
+
+        $this->actingAs($this->supplierUser);
+
+        $response = $this->get('/supplier/riwayat-transaksi');
+
+        $response->assertOk();
+        $transactions = $response->viewData('transactions');
+        $invoiceNumbers = collect($transactions->items())->pluck('invoice_number')->all();
+
+        $this->assertContains('INV-METRIC-001', $invoiceNumbers);
+        $this->assertNotContains('INV-OTHER-SUPPLIER-999', $invoiceNumbers);
+        $this->assertEquals(1600000.0, $response->viewData('totalUangDidapat'));
+        $this->assertSame(1, $response->viewData('totalCount'));
+    }
+
+    // UT-DSH-02: Perhitungan total pendapatan & pesanan aktif sesuai data DB
+    public function test_supplier_dashboard_metrics_match_database_aggregations(): void
+    {
+        Order::create([
+            'partnership_id' => $this->partnership->id,
+            'order_date' => now()->toDateString(),
+            'delivery_date' => now()->toDateString(),
+            'total_amount' => 400000,
+            'order_status' => Order::STATUS_PENDING,
+        ]);
+
+        Order::create([
+            'partnership_id' => $this->partnership->id,
+            'order_date' => now()->toDateString(),
+            'delivery_date' => now()->toDateString(),
+            'total_amount' => 500000,
+            'order_status' => Order::STATUS_SHIPPED,
+        ]);
+
+        Order::create([
+            'partnership_id' => $this->partnership->id,
+            'order_date' => now()->toDateString(),
+            'delivery_date' => now()->toDateString(),
+            'total_amount' => 999000,
+            'order_status' => Order::STATUS_CANCELLED,
+        ]);
+
+        // Order milik pemasok lain tidak boleh terhitung
+        $otherSupplierUser = User::create([
+            'email' => 'supplier.other.dsh@example.com',
+            'password' => Hash::make('password123'),
+            'role' => 'supplier',
+            'status' => 'active',
+        ]);
+
+        $otherSupplier = SupplierProfile::create([
+            'user_id' => $otherSupplierUser->id,
+            'company_name' => 'CV Pemasok Lain DSH',
+            'owner_name' => 'Pak Budi',
+            'phone' => '085700002222',
+            'warehouse_address' => 'Jl. Logistik No. 88',
+            'max_capacity' => '5 Ton / Minggu',
+            'delivery_area' => 'Malang',
+        ]);
+
+        $otherPartnership = Partnership::create([
+            'umkm_id' => $this->umkmProfile->id,
+            'supplier_id' => $otherSupplier->id,
+            'submission_details' => 'Kontrak Pemasok Lain',
+            'status' => 'active',
+        ]);
+
+        Order::create([
+            'partnership_id' => $otherPartnership->id,
+            'order_date' => now()->toDateString(),
+            'delivery_date' => now()->toDateString(),
+            'total_amount' => 8880000,
+            'order_status' => Order::STATUS_COMPLETED,
+        ]);
+
+        $this->actingAs($this->supplierUser);
+
+        $response = $this->get('/supplier/dashboard');
+
+        $response->assertOk();
+        $this->assertEquals(2100000.0, $response->viewData('totalOmset'));
+        $this->assertSame(2, $response->viewData('activeOrdersCount'));
+        $this->assertEquals(25.0, $response->viewData('fulfillmentRate'));
+    }
 }

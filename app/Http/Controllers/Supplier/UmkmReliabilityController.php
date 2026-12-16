@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Partnership;
 use App\Models\UmkmProfile;
 use App\Services\Reliability\UmkmReliabilityScoreService;
+use Closure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -92,7 +93,16 @@ class UmkmReliabilityController extends Controller
 
         $validated = $request->validate([
             'term_of_payment_days' => 'required|integer|min:0|max:90',
-            'credit_limit' => 'required|numeric|min:0',
+            'credit_limit' => [
+                'required',
+                'numeric',
+                'min:0',
+                function (string $attribute, mixed $value, Closure $fail) use ($request): void {
+                    if ((int) $request->input('term_of_payment_days', 0) > 0 && (float) $value <= 0) {
+                        $fail('Limit kredit harus lebih besar dari 0 ketika fasilitas TOP diaktifkan.');
+                    }
+                },
+            ],
         ]);
 
         $partnership->update([

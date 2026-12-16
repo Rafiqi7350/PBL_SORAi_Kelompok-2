@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Carbon\Carbon;
 use Database\Factories\PartnershipDeliveryScheduleFactory;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -45,5 +46,17 @@ class PartnershipDeliverySchedule extends Model
     public function supplierProduct(): BelongsTo
     {
         return $this->belongsTo(SupplierProduct::class, 'supplier_product_id');
+    }
+
+    /**
+     * Hitung sisa hari kontrak dari hari ini hingga end_date.
+     */
+    public function getRemainingDaysAttribute(): ?int
+    {
+        if (! $this->end_date) {
+            return null;
+        }
+
+        return (int) Carbon::today()->diffInDays(Carbon::parse($this->end_date)->startOfDay(), false);
     }
 }

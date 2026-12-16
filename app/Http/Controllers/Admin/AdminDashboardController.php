@@ -12,6 +12,8 @@ use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\View\View;
 
 class AdminDashboardController extends Controller
@@ -333,6 +335,7 @@ class AdminDashboardController extends Controller
                 'active', 'aktif' => "Akun terverifikasi aktif ({$roleLabel})",
                 'pending', 'pending_verifikasi' => "Pendaftaran baru menunggu verifikasi ({$roleLabel})",
                 'inactive', 'nonaktif' => "Status akun dinonaktifkan ({$roleLabel})",
+                'rejected', 'ditolak' => "Pendaftaran akun ditolak ({$roleLabel})",
                 default => "Pendaftaran akun baru ({$roleLabel})",
             };
 
@@ -382,28 +385,49 @@ class AdminDashboardController extends Controller
     }
 
     /**
-     * Update user account status (active, pending, inactive).
+     * Update user account status (active, pending, inactive, rejected).
      */
     public function updateUserStatus(Request $request, string $id): RedirectResponse
     {
-        $request->validate([
-            'status' => 'required|string|in:active,pending,inactive,AKTIF,PENDING_VERIFIKASI,NONAKTIF',
+        $validated = $request->validate([
+            'status' => 'required|string|in:active,pending,inactive,rejected,AKTIF,PENDING_VERIFIKASI,NONAKTIF,REJECTED',
+            'rejection_reason' => 'required_if:status,rejected,REJECTED|nullable|string|max:1000',
+        ], [
+            'status.in' => 'Status akun tidak valid. Pilih status yang diizinkan.',
+            'rejection_reason.required_if' => 'Alasan penolakan wajib diisi saat menolak akun.',
         ]);
 
         $user = User::findOrFail($id);
 
-        $mappedStatus = match (strtoupper($request->status)) {
+        $mappedStatus = match (strtoupper($validated['status'])) {
             'AKTIF', 'ACTIVE' => 'active',
             'PENDING_VERIFIKASI', 'PENDING' => 'pending',
+            'REJECTED' => 'rejected',
             default => 'inactive',
         };
 
         $user->status = $mappedStatus;
+
+        if (Schema::hasColumn('users', 'rejection_reason')) {
+            $user->rejection_reason = $mappedStatus === 'rejected'
+                ? trim((string) ($validated['rejection_reason'] ?? ''))
+                : null;
+        }
+
+        if (Schema::hasColumn('users', 'verifier_id')) {
+            $user->verifier_id = Auth::id();
+        }
+
+        if (Schema::hasColumn('users', 'verified_at')) {
+            $user->verified_at = now();
+        }
+
         $user->save();
 
         $displayStatus = match ($mappedStatus) {
             'active' => 'AKTIF',
             'pending' => 'PENDING_VERIFIKASI',
+            'rejected' => 'DITOLAK',
             default => 'NONAKTIF',
         };
 

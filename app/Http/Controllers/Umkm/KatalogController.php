@@ -12,10 +12,10 @@ use App\Models\PartnershipDeliverySchedule;
 use App\Models\Payment;
 use App\Models\SupplierPerformanceScore;
 use App\Models\SupplierProduct;
-use App\Models\SupplierProfile;
 use App\Models\SupplyPlan;
 use App\Models\UmkmProfile;
 use App\Models\User;
+use App\Support\InputSanitizer;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Auth;
@@ -65,7 +65,7 @@ class KatalogController extends Controller
         // Halal filter
         if ($isHalal) {
             $query->where('is_halal_certified', true);
-        }   
+        }
 
         // Max Price filter
         if ($maxPrice && is_numeric($maxPrice)) {
@@ -937,19 +937,10 @@ class KatalogController extends Controller
             ? $daysPerWeek.'x Seminggu ('.implode(', ', $deliveryDays).')'
             : $frequencyType;
 
-        $selectedTerms = $request->input('terms', []);
-        $termsList = is_array($selectedTerms)
-            ? array_values(array_filter(array_map('trim', $selectedTerms)))
-            : [];
-
-        $customNote = trim((string) $request->input('submission_details', ''));
-
-        if (! empty($termsList)) {
-            $termsFormatted = '[Ketentuan Mutu: '.implode(' | ', $termsList).']';
-            $finalSubmissionDetails = $customNote !== '' ? ($termsFormatted.' '.$customNote) : $termsFormatted;
-        } else {
-            $finalSubmissionDetails = $customNote !== '' ? $customNote : null;
-        }
+        $finalSubmissionDetails = $this->formatSubmissionDetails(
+            $request->input('terms', []),
+            $request->input('submission_details', '')
+        );
 
         $partnership = Partnership::create([
             'umkm_id' => $umkm->id,
@@ -996,8 +987,7 @@ class KatalogController extends Controller
             return redirect()->back()->with('error', 'Permintaan ini sudah diproses dan tidak dapat diubah.');
         }
 
-        $diffMinutes = $partnership->created_at ? abs(now()->diffInMinutes($partnership->created_at)) : 999;
-        if ($diffMinutes >= 30) {
+        if (! $partnership->isEditableWithinWindow()) {
             return redirect()->back()->with('error', 'Batas waktu 30 menit untuk mengubah data permintaan telah berakhir. Data telah dikunci.');
         }
 
@@ -1042,19 +1032,10 @@ class KatalogController extends Controller
             ? $daysPerWeek.'x Seminggu ('.implode(', ', $deliveryDays).')'
             : $frequencyType;
 
-        $selectedTerms = $request->input('terms', []);
-        $termsList = is_array($selectedTerms)
-            ? array_values(array_filter(array_map('trim', $selectedTerms)))
-            : [];
-
-        $customNote = trim((string) $request->input('submission_details', ''));
-
-        if (! empty($termsList)) {
-            $termsFormatted = '[Ketentuan Mutu: '.implode(' | ', $termsList).']';
-            $finalSubmissionDetails = $customNote !== '' ? ($termsFormatted.' '.$customNote) : $termsFormatted;
-        } else {
-            $finalSubmissionDetails = $customNote !== '' ? $customNote : null;
-        }
+        $finalSubmissionDetails = $this->formatSubmissionDetails(
+            $request->input('terms', []),
+            $request->input('submission_details', '')
+        );
 
         $partnership->update([
             'submission_details' => $finalSubmissionDetails,
@@ -1095,8 +1076,7 @@ class KatalogController extends Controller
             return redirect()->back()->with('error', 'Pengajuan ini telah diproses dan tidak dapat dibatalkan.');
         }
 
-        $diffMinutes = $partnership->created_at ? abs(now()->diffInMinutes($partnership->created_at)) : 999;
-        if ($diffMinutes >= 30) {
+        if (! $partnership->isEditableWithinWindow()) {
             return redirect()->back()->with('error', 'Batas waktu 30 menit untuk membatalkan pengajuan telah berakhir. Data telah dikunci untuk pemasok.');
         }
 
@@ -1121,5 +1101,25 @@ class KatalogController extends Controller
 
         return redirect()->route('umkm.katalog.index', ['tab' => 'riwayat-permintaan'])
             ->with('success', 'Pengajuan kemitraan pasokan untuk '.$commodityName.' berhasil dibatalkan.');
+    }
+
+    /**
+     * Format ketentuan mutu dan sanitasi catatan pengajuan kemitraan.
+     */
+    private function formatSubmissionDetails(mixed $selectedTerms, mixed $rawNote): ?string
+    {
+        $termsList = is_array($selectedTerms)
+            ? array_values(array_filter(array_map(fn ($term) => InputSanitizer::sanitize((string) $term), $selectedTerms)))
+            : [];
+
+        $customNote = InputSanitizer::sanitize((string) $rawNote);
+
+        if (! empty($termsList)) {
+            $termsFormatted = '[Ketentuan Mutu: '.implode(' | ', $termsList).']';
+
+            return $customNote !== '' ? ($termsFormatted.' '.$customNote) : $termsFormatted;
+        }
+
+        return $customNote !== '' ? $customNote : null;
     }
 }

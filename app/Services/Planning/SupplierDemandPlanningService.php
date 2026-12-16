@@ -16,6 +16,7 @@ use Carbon\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
 
 class SupplierDemandPlanningService
 {
@@ -246,6 +247,10 @@ class SupplierDemandPlanningService
         int $leadTimeDelayDays = 2,
         string $scenarioName = 'Simulasi Lonjakan Permintaan'
     ): array {
+        if ($demandShockPct < -100.0 || $demandShockPct > 500.0) {
+            throw new InvalidArgumentException('Persentase simulasi What-If harus berada di antara -100% hingga 500%.');
+        }
+
         $inventoryItems = SupplierInventoryItem::with('commodity')
             ->where('supplier_id', $supplier->id)
             ->get();
@@ -264,7 +269,7 @@ class SupplierDemandPlanningService
             $currentROP = (float) $item->reorder_point;
 
             // Efek lonjakan permintaan dan penambahan lead time
-            $demandMultiplier = 1.0 + ($demandShockPct / 100.0);
+            $demandMultiplier = max(0.0, 1.0 + ($demandShockPct / 100.0));
             $newSS = round($currentSS * $demandMultiplier * (1.0 + ($leadTimeDelayDays * 0.15)), 2);
             $deltaBuffer = max(0.0, $newSS - $currentSS);
             $additionalCapital = round($deltaBuffer * $unitPrice, 2);

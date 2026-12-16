@@ -176,6 +176,29 @@ class MidtransService
             ];
         }
 
+        if ($grossAmount !== '' && abs((float) $grossAmount - (float) $payment->amount) > 0.01) {
+            Log::warning('Midtrans Webhook: Mismatched gross amount', [
+                'order_id' => $orderId,
+                'expected' => (float) $payment->amount,
+                'received' => (float) $grossAmount,
+            ]);
+
+            throw new Exception('Nominal pembayaran tidak sesuai dengan tagihan.');
+        }
+
+        $isIncomingPaidEvent = $transactionStatus === 'settlement'
+            || ($transactionStatus === 'capture' && $fraudStatus === 'accept');
+
+        if ($payment->isPaid() && $isIncomingPaidEvent) {
+            return [
+                'status' => 'already_paid',
+                'payment_id' => $payment->id,
+                'payment_status' => $payment->payment_status,
+                'idempotent' => true,
+            ];
+        }
+
+        $previousStatus = strtoupper((string) $payment->payment_status);
         $newPaymentStatus = $payment->payment_status;
         $isPaid = false;
 
@@ -192,10 +215,10 @@ class MidtransService
         } elseif ($transactionStatus === 'pending') {
             $newPaymentStatus = 'PENDING';
         } elseif (in_array($transactionStatus, ['deny', 'expire', 'cancel'])) {
-            $newPaymentStatus = strtoupper($transactionStatus);
+            $newPaymentStatus = $transactionStatus === 'expire' ? 'EXPIRED' : strtoupper($transactionStatus);
         }
 
-        DB::transaction(function () use ($payment, $newPaymentStatus, $paymentType, $transactionId, $isPaid) {
+        DB::transaction(function () use ($payment, $newPaymentStatus, $previousStatus, $transactionStatus, $paymentType, $transactionId, $isPaid) {
             $updateData = [
                 'payment_status' => $newPaymentStatus,
                 'payment_method' => 'Midtrans ('.$paymentType.')',
@@ -209,8 +232,16 @@ class MidtransService
 
             $payment->update($updateData);
 
-            // Cek update status order jika seluruh pembayaran lunas
+            // Kembalikan stok komoditas jika pembayaran kedaluwarsa (expire) dan belum pernah berstatus EXPIRED
             $order = $payment->order;
+            if ($order && $transactionStatus === 'expire' && $previousStatus !== 'EXPIRED' && ! $isPaid) {
+                foreach ($order->items()->with('supplierProduct')->get() as $item) {
+                    $qtyToRestore = (float) ($payment->quantity_billed ?? $item->quantity);
+                    $item->supplierProduct?->adjustStock($qtyToRestore);
+                }
+            }
+
+            // Cek update status order jika seluruh pembayaran lunas
             if ($order && $isPaid) {
                 $hasUnpaid = $order->payments()
                     ->whereNotIn('payment_status', ['PAID', 'settlement', 'capture', 'success', 'LUNAS'])

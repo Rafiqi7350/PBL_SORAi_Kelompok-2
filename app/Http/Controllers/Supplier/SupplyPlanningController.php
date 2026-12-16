@@ -10,6 +10,7 @@ use App\Models\SupplierPurchaseSuggestion;
 use App\Models\SupplyPlan;
 use App\Models\User;
 use App\Services\Planning\SupplierDemandPlanningService;
+use DomainException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -292,12 +293,18 @@ class SupplyPlanningController extends Controller
             return response()->json(['status' => 'error', 'message' => 'Profil pemasok tidak ditemukan.'], 403);
         }
 
+        $validated = $request->validate([
+            'demand_shock_pct' => ['nullable', 'numeric', 'min:-100', 'max:500'],
+            'lead_time_delay_days' => ['nullable', 'integer', 'min:0', 'max:90'],
+            'scenario_name' => ['nullable', 'string', 'max:255'],
+        ]);
+
         $hasProductsOrPartnerships = $supplier->products()->exists() ||
             Partnership::where('supplier_id', $supplier->id)->exists();
 
-        $demandShockPct = (float) $request->input('demand_shock_pct', 20.0);
-        $leadTimeDelayDays = (int) $request->input('lead_time_delay_days', 2);
-        $scenarioName = (string) $request->input('scenario_name', 'Simulasi Skenario Interaktif');
+        $demandShockPct = (float) ($validated['demand_shock_pct'] ?? 20.0);
+        $leadTimeDelayDays = (int) ($validated['lead_time_delay_days'] ?? 2);
+        $scenarioName = (string) ($validated['scenario_name'] ?? 'Simulasi Skenario Interaktif');
 
         if (! $hasProductsOrPartnerships) {
             return response()->json([
@@ -337,10 +344,20 @@ class SupplyPlanningController extends Controller
 
         $poNumber = 'PO/SORAI/'.date('Y/m').'/'.strtoupper(substr($suggestion->id, 0, 8));
 
-        $suggestion->update([
-            'status' => SupplierPurchaseSuggestion::STATUS_ORDERED,
-            'po_reference_number' => $poNumber,
-        ]);
+        try {
+            $suggestion->transitionTo(SupplierPurchaseSuggestion::STATUS_ORDERED, [
+                'po_reference_number' => $poNumber,
+            ]);
+        } catch (DomainException $e) {
+            if (request()->wantsJson()) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => $e->getMessage(),
+                ], 422);
+            }
+
+            return redirect()->back()->with('error', $e->getMessage());
+        }
 
         if (request()->wantsJson()) {
             return response()->json([
@@ -361,7 +378,19 @@ class SupplyPlanningController extends Controller
         $supplier = $this->getActiveSupplierProfile();
 
         $suggestion = SupplierPurchaseSuggestion::where('supplier_id', $supplier->id)->findOrFail($id);
-        $suggestion->update(['status' => SupplierPurchaseSuggestion::STATUS_IGNORED]);
+
+        try {
+            $suggestion->transitionTo(SupplierPurchaseSuggestion::STATUS_IGNORED);
+        } catch (DomainException $e) {
+            if (request()->wantsJson()) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => $e->getMessage(),
+                ], 422);
+            }
+
+            return redirect()->back()->with('error', $e->getMessage());
+        }
 
         if (request()->wantsJson()) {
             return response()->json([
@@ -415,7 +444,9 @@ class SupplyPlanningController extends Controller
         $validated = $request->validate([
             'action' => ['required', 'string', 'in:terima_penuh,sesuaikan,tolak'],
             'confirmed_quantity' => ['nullable', 'numeric', 'min:0', 'max:1000000'],
-            'supplier_notes' => ['nullable', 'string', 'max:1000'],
+            'supplier_notes' => ['required_if:action,tolak', 'nullable', 'string', 'max:1000'],
+        ], [
+            'supplier_notes.required_if' => 'Alasan penolakan wajib diisi saat menolak estimasi pasokan.',
         ]);
 
         $supplyPlan = SupplyPlan::whereHas('partnership', function ($q) use ($supplier) {

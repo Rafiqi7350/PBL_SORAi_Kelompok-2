@@ -7,8 +7,10 @@ use App\Models\Partnership;
 use App\Models\Payment;
 use App\Models\SupplierProfile;
 use App\Models\User;
+use App\Services\TransactionExportService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\View\View;
 
@@ -168,6 +170,30 @@ class RiwayatTransaksiController extends Controller
             'paid_at' => $payment->paid_at ? Carbon::parse($payment->paid_at)->locale('id')->translatedFormat('d M Y, H:i').' WIB' : '-',
             'notes' => $payment->notes ?: 'Tagihan suplai bahan baku sesuai kontrak kemitraan.',
         ];
+    }
+
+    /**
+     * Ekspor riwayat transaksi pemasok ke format CSV yang aman dari formula injection.
+     */
+    public function exportCsv(Request $request, TransactionExportService $exportService): Response
+    {
+        $supplier = $this->getActiveSupplierProfile();
+
+        if (! $supplier) {
+            abort(403, 'Profil Pemasok tidak ditemukan.');
+        }
+
+        $dataset = $exportService->buildExportDataset(
+            $supplier,
+            $request->input('start_date'),
+            $request->input('end_date'),
+            $request->input('status', 'all')
+        );
+
+        return response($dataset['csv'], 200, [
+            'Content-Type' => 'text/csv; charset=UTF-8',
+            'Content-Disposition' => 'attachment; filename="riwayat-transaksi-'.date('Y-m-d').'.csv"',
+        ]);
     }
 
     /**

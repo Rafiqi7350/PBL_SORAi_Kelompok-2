@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests\Umkm;
 
+use App\Support\PhoneFormatter;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
@@ -22,7 +23,7 @@ class UpdateUmkmAccountRequest extends FormRequest
 
         if ($this->has('phone')) {
             $this->merge([
-                'phone' => preg_replace('/\s+/', '', (string) $this->input('phone')) ?? '',
+                'phone' => PhoneFormatter::normalize((string) $this->input('phone')),
             ]);
         }
     }

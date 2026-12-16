@@ -7,6 +7,7 @@ use App\Models\CommodityCategory;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Partnership;
+use App\Models\PartnershipDeliverySchedule;
 use App\Models\Payment;
 use App\Models\SupplierProduct;
 use App\Models\SupplierProfile;
@@ -387,5 +388,110 @@ class OrderBackorderShipmentTest extends TestCase
 
         $batch1 = $order->shipmentConfirmations()->where('shipment_batch', 1)->first();
         $this->assertEquals('rejected', $batch1->backorder_approval_status);
+    }
+
+    // UT-ORD-09: Pesanan melebihi stok fisik tersedia ditolak sistem
+    public function test_order_creation_rejects_quantity_exceeding_available_stock(): void
+    {
+        $this->product->update(['stock_capacity' => '50']);
+
+        $schedule = PartnershipDeliverySchedule::create([
+            'partnership_id' => $this->partnership->id,
+            'supplier_product_id' => $this->product->id,
+            'volume_per_delivery' => 100,
+            'unit' => 'kg',
+            'frequency_type' => '2x Seminggu',
+        ]);
+
+        $this->actingAs($this->umkmUser);
+
+        $response = $this->post(route('umkm.pemesanan.terbitkan'), [
+            'schedule_id' => $schedule->id,
+        ]);
+
+        $response->assertSessionHas('error');
+        $response->assertSessionHasErrors(['schedule_id']);
+        $this->assertDatabaseCount('orders', 0);
+        $this->assertSame('50', $this->product->fresh()->stock_capacity);
+    }
+
+    // UT-ORD-10: UMKM lain ditolak melihat atau mengonfirmasi order milik UMKM lain
+    public function test_umkm_cannot_access_or_confirm_another_umkm_order(): void
+    {
+        $order = $this->createOrder(50, 30000);
+        $order->update(['order_status' => Order::STATUS_SHIPPED]);
+
+        $otherUmkmUser = User::create([
+            'email' => 'umkm.intruder@example.com',
+            'password' => Hash::make('password123'),
+            'role' => 'umkm',
+            'status' => 'active',
+        ]);
+
+        UmkmProfile::create([
+            'user_id' => $otherUmkmUser->id,
+            'business_name' => 'Warung Pihak Lain',
+            'owner_name' => 'Rudi',
+            'phone' => '081234567999',
+            'address' => 'Jl. Diponegoro No. 20',
+        ]);
+
+        $this->actingAs($otherUmkmUser);
+
+        $this->getJson("/umkm/pemesanan/{$order->id}/konfirmasi")->assertForbidden();
+
+        $confirmResponse = $this->post("/umkm/pemesanan/{$order->id}/konfirmasi", [
+            'proof_photo' => UploadedFile::fake()->image('bukti_palsu.jpg'),
+        ]);
+        $confirmResponse->assertForbidden();
+        $this->assertSame(Order::STATUS_SHIPPED, $order->fresh()->order_status);
+    }
+
+    // UT-ORD-11: Konfirmasi penerimaan ditolak jika status pesanan belum DIKIRIM
+    public function test_receipt_confirmation_fails_when_order_is_not_yet_shipped(): void
+    {
+        $order = $this->createOrder(50, 30000);
+
+        $this->actingAs($this->umkmUser);
+
+        $response = $this->post("/umkm/pemesanan/{$order->id}/konfirmasi", [
+            'proof_photo' => UploadedFile::fake()->image('bukti_awal.jpg'),
+            'confirmation_notes' => 'Mencoba konfirmasi sebelum dikirim',
+        ]);
+
+        $response->assertRedirect();
+        $response->assertSessionHas('error');
+        $this->assertSame(Order::STATUS_PENDING, $order->fresh()->order_status);
+        $this->assertDatabaseCount('shipment_confirmations', 0);
+    }
+
+    // UT-ORD-12: Pembatalan pesanan mengembalikan stok fisik komoditas ke semula
+    public function test_cancelling_pending_order_restores_commodity_stock(): void
+    {
+        $this->product->update(['stock_capacity' => '100']);
+
+        $schedule = PartnershipDeliverySchedule::create([
+            'partnership_id' => $this->partnership->id,
+            'supplier_product_id' => $this->product->id,
+            'volume_per_delivery' => 30,
+            'unit' => 'kg',
+            'frequency_type' => '2x Seminggu',
+        ]);
+
+        $this->actingAs($this->umkmUser);
+
+        $this->post(route('umkm.pemesanan.terbitkan'), [
+            'schedule_id' => $schedule->id,
+        ]);
+
+        $this->assertSame('70', $this->product->fresh()->stock_capacity);
+
+        $order = Order::firstOrFail();
+
+        $cancelResponse = $this->post(route('umkm.pemesanan.batal', $order->id));
+        $cancelResponse->assertRedirect(route('umkm.katalog.index', ['tab' => 'pemesanan', 'subtab' => 'auto-order']));
+
+        $this->assertSame(Order::STATUS_CANCELLED, $order->fresh()->order_status);
+        $this->assertSame('100', $this->product->fresh()->stock_capacity);
     }
 }
