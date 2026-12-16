@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use DomainException;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -68,5 +69,28 @@ class SupplierPurchaseSuggestion extends Model
             self::URGENCY_WARNING => 'bg-amber-100 text-amber-800 border-amber-200',
             default => 'bg-blue-100 text-blue-800 border-blue-200',
         };
+    }
+
+    /**
+     * Validasi dan jalankan transisi status saran pengadaan secara aman.
+     *
+     * @param  array<string, mixed>  $attributes
+     *
+     * @throws DomainException
+     */
+    public function transitionTo(string $targetStatus, array $attributes = []): void
+    {
+        $allowedTransitions = [
+            self::STATUS_PENDING_REVIEW => [self::STATUS_ORDERED, self::STATUS_IGNORED],
+            self::STATUS_ORDERED => [],
+            self::STATUS_IGNORED => [],
+        ];
+
+        $allowed = $allowedTransitions[$this->status] ?? [];
+        if (! in_array($targetStatus, $allowed, true)) {
+            throw new DomainException("Transisi status saran pengadaan dari {$this->status} ke {$targetStatus} tidak diizinkan.");
+        }
+
+        $this->update(array_merge($attributes, ['status' => $targetStatus]));
     }
 }

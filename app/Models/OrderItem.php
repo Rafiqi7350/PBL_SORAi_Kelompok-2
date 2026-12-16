@@ -42,4 +42,17 @@ class OrderItem extends Model
     {
         return $this->belongsTo(SupplierProduct::class);
     }
+
+    /**
+     * Hitung subtotal item pesanan secara presisi (qty * unit_price).
+     */
+    public static function computeSubtotal(float|int|string $quantity, float|int|string $unitPrice): float
+    {
+        return round((float) $quantity * (float) $unitPrice, 2);
+    }
+
+    public function getCalculatedSubtotalAttribute(): float
+    {
+        return self::computeSubtotal($this->quantity ?? 0, $this->unit_price ?? 0);
+    }
 }

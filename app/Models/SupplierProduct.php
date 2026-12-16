@@ -87,4 +87,48 @@ class SupplierProduct extends Model
     {
         return $query->where('is_halal_certified', true);
     }
+
+    /**
+     * Parse numeric stock capacity value if stored as a number or number-prefixed string.
+     */
+    public function parseNumericStockCapacity(): ?float
+    {
+        $raw = trim((string) ($this->stock_capacity ?? ''));
+        if ($raw === '') {
+            return null;
+        }
+
+        if (is_numeric($raw)) {
+            return (float) $raw;
+        }
+
+        if (preg_match('/^([0-9]+(?:\.[0-9]+)?)/', $raw, $matches)) {
+            return (float) $matches[1];
+        }
+
+        return null;
+    }
+
+    /**
+     * Adjust numeric stock capacity by delta (negative to deduct, positive to restore).
+     */
+    public function adjustStock(float $delta): void
+    {
+        $current = $this->parseNumericStockCapacity();
+        if ($current === null) {
+            return;
+        }
+
+        $updated = max(0.0, $current + $delta);
+        $formatted = floor($updated) == $updated
+            ? (string) (int) $updated
+            : rtrim(rtrim(number_format($updated, 2, '.', ''), '0'), '.');
+
+        $raw = trim((string) ($this->stock_capacity ?? ''));
+        $suffix = preg_replace('/^[0-9]+(?:\.[0-9]+)?/', '', $raw) ?? '';
+
+        $this->stock_capacity = $formatted.$suffix;
+        $this->stock_status = $updated > 0 ? 'Tersedia' : 'Habis';
+        $this->save();
+    }
 }

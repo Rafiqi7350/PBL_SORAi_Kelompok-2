@@ -28,3 +28,5 @@ Thumbs.db
 .env
 CLAUDE.md 
 AGENTS.md
+/cypress/screenshots
+/cypress/videosrr

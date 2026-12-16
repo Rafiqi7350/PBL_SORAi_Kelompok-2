@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\Commodity;
 use App\Models\CommodityCategory;
+use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 
@@ -19,18 +20,12 @@ class CommodityCategoryController extends Controller
 
     public function store(Request $request)
     {
-        $request->validate([
-            'name' => 'required|string|max:100|unique:commodity_categories,name',
-            'description' => 'nullable|string',
-        ], [
-            'name.required' => 'Nama kategori wajib diisi.',
-            'name.unique' => 'Nama kategori sudah terdaftar.',
-        ]);
+        $validated = $this->validateCategoryRequest($request);
 
         CommodityCategory::create([
-            'name' => trim($request->name),
-            'slug' => Str::slug($request->name),
-            'description' => $request->description,
+            'name' => trim($validated['name']),
+            'slug' => Str::slug($validated['name']),
+            'description' => $validated['description'] ?? null,
         ]);
 
         return redirect('/admin?tab=master')
@@ -40,20 +35,46 @@ class CommodityCategoryController extends Controller
     public function update(Request $request, $id)
     {
         $category = CommodityCategory::findOrFail($id);
-
-        $request->validate([
-            'name' => 'required|string|max:100|unique:commodity_categories,name,'.$id,
-            'description' => 'nullable|string',
-        ]);
+        $validated = $this->validateCategoryRequest($request, $id);
 
         $category->update([
-            'name' => trim($request->name),
-            'slug' => Str::slug($request->name),
-            'description' => $request->description,
+            'name' => trim($validated['name']),
+            'slug' => Str::slug($validated['name']),
+            'description' => $validated['description'] ?? null,
         ]);
 
         return redirect('/admin?tab=master')
             ->with('success', 'Kategori komoditas berhasil diperbarui!');
+    }
+
+    /**
+     * Validasi nama kategori unik secara case-insensitive.
+     *
+     * @return array<string, mixed>
+     */
+    private function validateCategoryRequest(Request $request, ?string $ignoreId = null): array
+    {
+        return $request->validate([
+            'name' => [
+                'required',
+                'string',
+                'max:100',
+                function (string $attribute, mixed $value, Closure $fail) use ($ignoreId): void {
+                    $normalized = mb_strtolower(trim((string) $value));
+                    $query = CommodityCategory::whereRaw('LOWER(name) = ?', [$normalized]);
+                    if ($ignoreId !== null) {
+                        $query->where('id', '!=', $ignoreId);
+                    }
+
+                    if ($query->exists()) {
+                        $fail('Nama kategori sudah terdaftar.');
+                    }
+                },
+            ],
+            'description' => 'nullable|string',
+        ], [
+            'name.required' => 'Nama kategori wajib diisi.',
+        ]);
     }
 
     public function destroy($id)

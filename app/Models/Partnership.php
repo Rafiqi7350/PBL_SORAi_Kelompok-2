@@ -2,6 +2,8 @@
 
 namespace App\Models;
 
+use Carbon\Carbon;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -99,7 +101,30 @@ class Partnership extends Model
 
     public function getContractCodeAttribute(): string
     {
-        return 'CTR-'.strtoupper(substr((string) $this->id, 0, 8));
+        $hex = strtoupper(str_replace('-', '', (string) $this->id));
+
+        return 'CTR-'.substr($hex, -8);
+    }
+
+    /**
+     * Scope query untuk mengambil kontrak kemitraan yang berstatus aktif.
+     */
+    public function scopeActive(Builder $query): Builder
+    {
+        return $query->whereRaw("LOWER(COALESCE(status, '')) IN ('active', 'approved', 'accepted', 'disetujui')");
+    }
+
+    /**
+     * Cek apakah pengajuan masih dalam masa tenggang edit/batal (<= 30 menit).
+     */
+    public function isEditableWithinWindow(): bool
+    {
+        $isPending = in_array(strtolower((string) $this->status), ['pending', 'menunggu', 'dalam_review'], true);
+        if (! $isPending || ! $this->created_at) {
+            return false;
+        }
+
+        return Carbon::parse($this->created_at)->diffInSeconds(now(), false) <= 1800;
     }
 
     public function isActiveStatus(): bool
@@ -178,5 +203,32 @@ class Partnership extends Model
         }
 
         return null;
+    }
+
+    /**
+     * Hitung sisa limit kredit TOP setelah dikurangi tagihan yang belum lunas.
+     */
+    public function getRemainingCreditLimitAttribute(): float
+    {
+        $limit = (float) ($this->credit_limit ?? 0);
+        if ((int) ($this->term_of_payment_days ?? 0) <= 0 || $limit <= 0) {
+            return 0.0;
+        }
+
+        $settledOrVoidPaymentStatuses = ['PAID', 'SETTLEMENT', 'CAPTURE', 'SUCCESS', 'LUNAS', 'CANCELLED', 'EXPIRED', 'DENIED'];
+
+        $unpaidPaymentsAmount = (float) Payment::whereHas('order', function ($q) {
+            $q->where('partnership_id', $this->id)
+                ->where('order_status', '!=', Order::STATUS_CANCELLED);
+        })
+            ->whereRaw("UPPER(COALESCE(payment_status, '')) NOT IN ('".implode("','", $settledOrVoidPaymentStatuses)."')")
+            ->sum('amount');
+
+        $unbilledOrdersAmount = (float) Order::where('partnership_id', $this->id)
+            ->where('order_status', '!=', Order::STATUS_CANCELLED)
+            ->whereDoesntHave('payments')
+            ->sum('total_amount');
+
+        return round(max(0.0, $limit - ($unpaidPaymentsAmount + $unbilledOrdersAmount)), 2);
     }
 }

@@ -8,6 +8,8 @@ use App\Models\User;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Str;
 use Illuminate\View\View;
 
 class LoginController extends Controller
@@ -29,6 +31,18 @@ class LoginController extends Controller
      */
     public function store(LoginRequest $request): RedirectResponse
     {
+        $throttleKey = $this->throttleKey($request);
+
+        if (RateLimiter::tooManyAttempts($throttleKey, 5)) {
+            $seconds = RateLimiter::availableIn($throttleKey);
+
+            return back()
+                ->withInput($request->only('email', 'remember'))
+                ->withErrors([
+                    'email' => "Terlalu banyak percobaan masuk. Akun sementara diblokir, silakan coba lagi dalam {$seconds} detik.",
+                ]);
+        }
+
         // If already logged in, logout current session first
         if (Auth::check()) {
             Auth::logout();
@@ -40,6 +54,8 @@ class LoginController extends Controller
         $remember = $request->boolean('remember');
 
         if (! Auth::attempt($credentials, $remember)) {
+            RateLimiter::hit($throttleKey, 60);
+
             $userExists = User::where('email', $request->email)->exists();
 
             $errorMessage = $userExists
@@ -53,6 +69,8 @@ class LoginController extends Controller
                 ]);
         }
 
+        RateLimiter::clear($throttleKey);
+
         $request->session()->regenerate();
 
         /** @var User $user */
@@ -65,6 +83,7 @@ class LoginController extends Controller
 
             $statusMessage = match (strtolower((string) $user->status)) {
                 'pending', 'pending_verifikasi' => 'Akun Anda sedang dalam proses verifikasi oleh Administrator. Mohon tunggu verifikasi sebelum dapat masuk ke sistem.',
+                'rejected' => 'Akun Anda ditolak oleh Administrator. Silakan hubungi admin untuk informasi lebih lanjut.',
                 default => 'Akun Anda saat ini tidak aktif atau ditangguhkan. Silakan hubungi admin.',
             };
 
@@ -74,6 +93,14 @@ class LoginController extends Controller
         }
 
         return $this->redirectBasedOnRole($user);
+    }
+
+    /**
+     * Get the rate limiting throttle key for the login request.
+     */
+    protected function throttleKey(Request $request): string
+    {
+        return Str::transliterate(Str::lower((string) $request->input('email')).'|'.$request->ip());
     }
 
     /**

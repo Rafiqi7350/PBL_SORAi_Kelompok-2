@@ -162,6 +162,20 @@ class ContractMonitoringController extends Controller
             'total_contract_volume.min' => 'Target volume kontrak minimal 1 satuan.',
         ]);
 
+        $currentSchedule = $contract->deliverySchedules->sortByDesc('created_at')->first();
+        if ($currentSchedule && $currentSchedule->end_date !== null) {
+            $currentEndDate = Carbon::parse($currentSchedule->end_date)->startOfDay();
+            $requestedEndDate = Carbon::parse($validated['end_date'])->startOfDay();
+
+            if ($requestedEndDate->lte($currentEndDate)) {
+                return redirect()->back()
+                    ->withInput()
+                    ->withErrors([
+                        'end_date' => 'Tanggal berakhir kontrak baru harus lebih dari tanggal berakhir kontrak saat ini.',
+                    ]);
+            }
+        }
+
         DB::transaction(function () use ($contract, $validated): void {
             $this->contractService->extendPartnershipContract(
                 $contract,
@@ -217,6 +231,11 @@ class ContractMonitoringController extends Controller
     public function updateStatus(Request $request, string $partnership): RedirectResponse
     {
         $contract = $this->findSupplierContractOrFail($partnership, ['deliverySchedules']);
+
+        if ($contract->isTerminatedStatus()) {
+            return redirect()->back()
+                ->with('error', 'Kontrak yang telah dihentikan bersifat final dan tidak dapat dijeda atau diaktifkan kembali.');
+        }
 
         $validated = $request->validate([
             'action' => ['required', 'string', 'in:activate,pause,terminate'],

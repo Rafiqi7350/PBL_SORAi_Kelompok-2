@@ -67,6 +67,22 @@ class PemesananController extends Controller
         $price = (float) ($product->price ?? 0);
         $total = $volume * $price;
 
+        $availableStock = $product->parseNumericStockCapacity();
+        if (strtolower((string) $product->stock_status) === 'habis' || ($availableStock !== null && $volume > $availableStock)) {
+            $stockError = 'Jumlah pesanan melebihi stok komoditas yang tersedia.';
+
+            if ($request->wantsJson() || $request->ajax()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $stockError,
+                ], 422);
+            }
+
+            return redirect()->back()
+                ->with('error', $stockError)
+                ->withErrors(['schedule_id' => $stockError]);
+        }
+
         DB::transaction(function () use ($partnership, $product, $volume, $price, $total) {
             $order = Order::create([
                 'partnership_id' => $partnership->id,
@@ -86,10 +102,24 @@ class PemesananController extends Controller
                 'subtotal' => $total,
                 'fulfillment_item_status' => 'pending',
             ]);
+
+            $product->adjustStock(-$volume);
         });
 
         return redirect()->route('umkm.katalog.index', ['tab' => 'pemesanan', 'subtab' => 'auto-order'])
             ->with('success', '✓ Pesanan otomatis berhasil diterbitkan ke Pemasok! Pesanan telah masuk ke daftar pengiriman mitra pemasok.');
+    }
+
+    /**
+     * Ensure the given order belongs to the currently authenticated UMKM profile.
+     */
+    private function ensureOrderOwnedByCurrentUmkm(Order $order): void
+    {
+        $umkm = Auth::user()?->umkmProfile;
+
+        if (! $umkm || $order->partnership?->umkm_id !== $umkm->id) {
+            abort(403, 'Anda tidak memiliki hak akses terhadap pesanan ini.');
+        }
     }
 
     /**
@@ -98,6 +128,8 @@ class PemesananController extends Controller
      */
     public function showKonfirmasi(Order $order)
     {
+        $this->ensureOrderOwnedByCurrentUmkm($order);
+
         $order->load([
             'partnership.supplier',
             'items.supplierProduct.commodity',
@@ -116,7 +148,22 @@ class PemesananController extends Controller
      */
     public function konfirmasi(Request $request, Order $order)
     {
-        if (in_array($order->order_status, [Order::STATUS_PENDING, Order::STATUS_CONFIRMED])) {
+        $this->ensureOrderOwnedByCurrentUmkm($order);
+
+        $hasShippedShipment = $order->shipmentConfirmations()
+            ->where('shipment_batch', 1)
+            ->whereNotNull('shipped_at')
+            ->exists();
+
+        if (
+            in_array($order->order_status, [
+                Order::STATUS_PENDING,
+                Order::STATUS_CONFIRMED,
+                Order::STATUS_WAITING_BACKORDER_APPROVAL,
+                Order::STATUS_CANCELLED,
+            ])
+            || (! $hasShippedShipment && ! in_array($order->order_status, [Order::STATUS_SHIPPED, Order::STATUS_PARTIALLY_SHIPPED, 'DIKIRIM']))
+        ) {
             return redirect()->back()->with('error', 'Pesanan belum dikirim oleh armada pemasok mitra.');
         }
 
@@ -198,6 +245,8 @@ class PemesananController extends Controller
      */
     public function konfirmasiBackorder(Request $request, Order $order)
     {
+        $this->ensureOrderOwnedByCurrentUmkm($order);
+
         // Pastikan Batch 1 sudah diterima terlebih dahulu
         $batch1 = $order->shipmentConfirmations()->where('shipment_batch', 1)->first();
         if (! $batch1 || ! $batch1->received_at) {
@@ -332,6 +381,8 @@ class PemesananController extends Controller
      */
     public function terimaBackorder(Request $request, Order $order)
     {
+        $this->ensureOrderOwnedByCurrentUmkm($order);
+
         $batch1 = $order->shipmentConfirmations()->where('shipment_batch', 1)->first();
 
         if (! $batch1 || ! in_array($batch1->backorder_action, ['create_backorder', 'no_backorder'])) {
@@ -385,6 +436,8 @@ class PemesananController extends Controller
      */
     public function tolakBackorder(Request $request, Order $order)
     {
+        $this->ensureOrderOwnedByCurrentUmkm($order);
+
         $request->validate([
             'rejection_reason' => ['required', 'string', 'max:500'],
         ]);
@@ -480,7 +533,7 @@ class PemesananController extends Controller
         $umkm = $user?->umkmProfile;
 
         // Validasi kepemilikan pesanan
-        if ($umkm && $order->partnership?->umkm_id !== $umkm->id) {
+        if (! $umkm || $order->partnership?->umkm_id !== $umkm->id) {
             if ($request->wantsJson() || $request->ajax()) {
                 return response()->json([
                     'success' => false,
@@ -489,6 +542,21 @@ class PemesananController extends Controller
             }
 
             return redirect()->back()->with('error', 'Anda tidak memiliki hak akses untuk memberikan ulasan pada pesanan ini.');
+        }
+
+        // Validasi status pesanan harus sudah selesai sebelum ulasan dapat dikirim
+        $completedStatuses = [Order::STATUS_COMPLETED, Order::STATUS_COMPLETED_PARTIAL, 'completed', 'SELESAI'];
+        if (! in_array($order->order_status, $completedStatuses, true)) {
+            $statusError = 'Ulasan hanya dapat diberikan untuk pesanan yang sudah selesai.';
+
+            if ($request->wantsJson() || $request->ajax()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $statusError,
+                ], 422);
+            }
+
+            return redirect()->back()->with('error', $statusError);
         }
 
         $umkmId = $umkm?->id ?? $order->partnership?->umkm_id;
@@ -552,11 +620,13 @@ class PemesananController extends Controller
                 'order_status' => Order::STATUS_CANCELLED,
             ]);
 
-            foreach ($order->items as $item) {
+            foreach ($order->items()->with('supplierProduct')->get() as $item) {
                 $item->update([
                     'quantity_remaining' => 0,
                     'fulfillment_item_status' => 'cancelled',
                 ]);
+
+                $item->supplierProduct?->adjustStock((float) $item->quantity);
             }
         });
 

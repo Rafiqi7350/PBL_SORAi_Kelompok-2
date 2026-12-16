@@ -293,4 +293,95 @@ class CollaborativeSupplyPlanningTest extends TestCase
         $this->assertNotContains('Bebek Ungkep Frozen', $commodityNames);
         $this->assertNotContains('Tepung Terigu Segitiga', $commodityNames);
     }
+
+    // UT-CSP-06: Pengajuan CSP dengan volume <= 0 ditolak oleh aturan validasi
+    public function test_csp_submission_rejects_zero_or_negative_volume(): void
+    {
+        $this->actingAs($this->umkmUser);
+
+        $zeroResponse = $this->post('/umkm/supply-planning', [
+            'supplier_id' => $this->supplierProfile->id,
+            'commodity_name' => 'Daging Ayam Broiler Segar',
+            'estimated_quantity' => 0,
+            'unit' => 'kg',
+            'period_month_year' => 'November 2026',
+        ]);
+        $zeroResponse->assertSessionHasErrors(['estimated_quantity']);
+
+        $negativeResponse = $this->post('/umkm/supply-planning', [
+            'supplier_id' => $this->supplierProfile->id,
+            'commodity_name' => 'Daging Ayam Broiler Segar',
+            'estimated_quantity' => -15,
+            'unit' => 'kg',
+            'period_month_year' => 'November 2026',
+        ]);
+        $negativeResponse->assertSessionHasErrors(['estimated_quantity']);
+
+        $this->assertDatabaseCount('supply_plans', 0);
+    }
+
+    // UT-CSP-07: UMKM A gagal menghapus draf CSP milik UMKM B (403/404)
+    public function test_umkm_cannot_delete_supply_plan_belonging_to_another_umkm(): void
+    {
+        $otherUmkmUser = User::create([
+            'email' => 'umkm.other.csp@example.com',
+            'password' => Hash::make('password123'),
+            'role' => 'umkm',
+            'status' => 'active',
+        ]);
+
+        $otherUmkmProfile = UmkmProfile::create([
+            'user_id' => $otherUmkmUser->id,
+            'business_name' => 'Warung Lain',
+            'owner_name' => 'Andi',
+            'phone' => '081234567800',
+            'address' => 'Jl. Merdeka No. 99',
+        ]);
+
+        $otherPartnership = Partnership::create([
+            'umkm_id' => $otherUmkmProfile->id,
+            'supplier_id' => $this->supplierProfile->id,
+            'submission_details' => 'Kemitraan UMKM B',
+            'status' => 'active',
+        ]);
+
+        $otherPlan = SupplyPlan::create([
+            'partnership_id' => $otherPartnership->id,
+            'commodity_name' => 'Daging Ayam Broiler Segar',
+            'estimated_quantity' => 120,
+            'unit' => 'kg',
+            'period_month_year' => 'November 2026',
+            'supplier_confirmation_status' => 'MENUNGGU_KONFIRMASI',
+        ]);
+
+        $this->actingAs($this->umkmUser);
+
+        $response = $this->delete("/umkm/supply-planning/{$otherPlan->id}");
+
+        $response->assertNotFound();
+        $this->assertDatabaseHas('supply_plans', ['id' => $otherPlan->id]);
+    }
+
+    // UT-CSP-08: Penolakan CSP tanpa alasan ditolak sistem
+    public function test_supplier_rejecting_csp_requires_non_empty_reason(): void
+    {
+        $this->actingAs($this->supplierUser);
+
+        $plan = SupplyPlan::create([
+            'partnership_id' => $this->partnership->id,
+            'commodity_name' => 'Daging Ayam Broiler Segar',
+            'estimated_quantity' => 300,
+            'unit' => 'kg',
+            'period_month_year' => 'November 2026',
+            'supplier_confirmation_status' => 'MENUNGGU_KONFIRMASI',
+        ]);
+
+        $response = $this->patch("/supplier/supply-planning/{$plan->id}/konfirmasi", [
+            'action' => 'tolak',
+            'supplier_notes' => '',
+        ]);
+
+        $response->assertSessionHasErrors(['supplier_notes']);
+        $this->assertSame('MENUNGGU_KONFIRMASI', $plan->fresh()->supplier_confirmation_status);
+    }
 }

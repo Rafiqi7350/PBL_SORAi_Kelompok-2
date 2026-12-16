@@ -8,6 +8,7 @@ use App\Models\UmkmProfile;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\RateLimiter;
 use Tests\TestCase;
 
 class AuthRegistrationTest extends TestCase
@@ -592,5 +593,94 @@ class AuthRegistrationTest extends TestCase
 
         $response->assertSee('Mode Admin');
         $response->assertSee(route('admin.dashboard'), false);
+    }
+
+    // UT-AUTH-SEC-01: Sistem memblokir percobaan login ke-6 setelah 5x gagal password beruntun
+    public function test_login_rate_limiting_blocks_after_five_failed_attempts(): void
+    {
+        $email = 'ratelimit@example.com';
+
+        User::create([
+            'email' => $email,
+            'password' => Hash::make('password123'),
+            'role' => 'umkm',
+            'status' => 'active',
+        ]);
+
+        RateLimiter::clear($email.'|127.0.0.1');
+
+        for ($attempt = 1; $attempt <= 5; $attempt++) {
+            $failedResponse = $this->post('/login', [
+                'email' => $email,
+                'password' => 'passwordSalah',
+            ]);
+
+            $failedResponse->assertSessionHasErrors(['email']);
+            $this->assertGuest();
+        }
+
+        $blockedResponse = $this->post('/login', [
+            'email' => $email,
+            'password' => 'password123',
+        ]);
+
+        $blockedResponse->assertSessionHasErrors(['email']);
+        $this->assertStringContainsString('Terlalu banyak percobaan masuk', session('errors')->first('email'));
+        $this->assertGuest();
+    }
+
+    // UT-AUTH-SEC-02: Akses rute khusus supplier oleh role umkm ditolak (HTTP 403)
+    public function test_umkm_user_cannot_access_supplier_dashboard_endpoint(): void
+    {
+        $umkm = User::create([
+            'email' => 'umkmisolation@example.com',
+            'password' => Hash::make('password123'),
+            'role' => 'umkm',
+            'status' => 'active',
+        ]);
+
+        $this->actingAs($umkm);
+
+        $response = $this->get('/supplier/dashboard');
+
+        $response->assertForbidden();
+    }
+
+    // UT-AUTH-SEC-03: Akses rute admin oleh role supplier ditolak (HTTP 302)
+    public function test_supplier_user_cannot_access_admin_panel_endpoint(): void
+    {
+        $supplier = User::create([
+            'email' => 'supplierisolation@example.com',
+            'password' => Hash::make('password123'),
+            'role' => 'supplier',
+            'status' => 'active',
+        ]);
+
+        $this->actingAs($supplier);
+
+        $response = $this->get('/admin');
+
+        $response->assertRedirect(route('umkm.katalog.index'));
+    }
+
+    // UT-AUTH-SEC-04: Akun berstatus rejected tidak dapat login dan menerima pesan penolakan
+    public function test_rejected_account_cannot_login_even_with_valid_credentials(): void
+    {
+        User::create([
+            'email' => 'rejecteduser@example.com',
+            'password' => Hash::make('password123'),
+            'role' => 'umkm',
+            'status' => 'rejected',
+        ]);
+
+        $response = $this->post('/login', [
+            'email' => 'rejecteduser@example.com',
+            'password' => 'password123',
+        ]);
+
+        $response->assertRedirect(route('login'));
+        $response->assertSessionHasErrors(['email']);
+        $this->assertStringContainsString('ditolak', strtolower(session('errors')->first('email')));
+        $this->assertGuest();
     }
 }

@@ -91,4 +91,30 @@ class SupplierInventoryItem extends Model
             default => 'Stok Optimal (Aman)',
         };
     }
+
+    /**
+     * Hitung defisit stok terhadap proyeksi kebutuhan; bernilai 0 jika stok mencukupi.
+     */
+    public function calculateDeficit(float $projectedDemand): float
+    {
+        return round(max(0.0, $projectedDemand - (float) $this->current_stock), 2);
+    }
+
+    /**
+     * Deteksi apakah stok gudang saat ini melebihi ambang batas overstock.
+     */
+    public function isOverstock(?float $threshold = null): bool
+    {
+        $effectiveThreshold = $threshold ?? ((float) $this->reorder_point * 2.0);
+        if ($effectiveThreshold <= 0) {
+            return false;
+        }
+
+        return (float) $this->current_stock > $effectiveThreshold;
+    }
+
+    public function getIsOverstockAttribute(): bool
+    {
+        return $this->isOverstock();
+    }
 }
