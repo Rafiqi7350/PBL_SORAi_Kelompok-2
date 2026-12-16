@@ -52,13 +52,13 @@ class PengirimanController extends Controller
                 break;
             case 'backorder':
                 $query->where(function ($q) {
-                    $q->whereIn('order_status', [Order::STATUS_BACKORDER_PENDING, Order::STATUS_WAITING_BACKORDER_APPROVAL])
+                    $q->whereIn('order_status', [Order::STATUS_BACKORDER_PENDING, Order::STATUS_WAITING_BACKORDER_APPROVAL, Order::STATUS_CANCELLED, 'cancelled'])
                         ->orWhereHas('items', function ($iq) {
                             $iq->where('quantity_remaining', '>', 0)
                                 ->orWhere('fulfillment_item_status', 'backorder');
                         })
                         ->orWhereHas('shipmentConfirmations', function ($sq) {
-                            $sq->where('backorder_action', 'create_backorder');
+                            $sq->whereIn('backorder_action', ['create_backorder', 'no_backorder']);
                         });
                 });
                 break;
@@ -77,7 +77,7 @@ class PengirimanController extends Controller
                 COUNT(CASE WHEN order_status IN ('".Order::STATUS_PENDING."', '".Order::STATUS_CONFIRMED."', 'pending', 'confirmed') THEN 1 END) as count_pending,
                 COUNT(CASE WHEN order_status IN ('".Order::STATUS_SHIPPED."', '".Order::STATUS_PARTIALLY_SHIPPED."', '".Order::STATUS_WAITING_BACKORDER_APPROVAL."', 'DIKIRIM') THEN 1 END) as count_shipping,
                 COUNT(CASE WHEN order_status IN ('".Order::STATUS_COMPLETED."', '".Order::STATUS_COMPLETED_PARTIAL."', 'BARANG_DITERIMA') THEN 1 END) as count_completed,
-                COUNT(CASE WHEN order_status IN ('".Order::STATUS_BACKORDER_PENDING."', '".Order::STATUS_WAITING_BACKORDER_APPROVAL."') THEN 1 END) as count_backorder
+                COUNT(CASE WHEN order_status IN ('".Order::STATUS_BACKORDER_PENDING."', '".Order::STATUS_WAITING_BACKORDER_APPROVAL."', '".Order::STATUS_CANCELLED."', 'cancelled') THEN 1 END) as count_backorder
             ")
             ->first();
 

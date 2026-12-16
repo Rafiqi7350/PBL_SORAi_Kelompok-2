@@ -556,20 +556,24 @@ class KatalogController extends Controller
                     ->sum('total_contract_volume')
                 : 0.0;
 
-            // 5. Tren Pengadaan Bulanan (Mei - November 2026)
-            $trendMonths = [
-                '2026-05' => 'MEI',
-                '2026-06' => 'JUN',
-                '2026-07' => 'JUL',
-                '2026-08' => 'AGU',
-                '2026-09' => 'SEP',
-                '2026-10' => 'OKT',
-                '2026-11' => 'NOV',
+            // 5. Tren Pengadaan Bulanan (7 bulan terakhir hingga bulan berjalan)
+            $monthAbbr = [
+                1 => 'JAN', 2 => 'FEB', 3 => 'MAR', 4 => 'APR',
+                5 => 'MEI', 6 => 'JUN', 7 => 'JUL', 8 => 'AGU',
+                9 => 'SEP', 10 => 'OKT', 11 => 'NOV', 12 => 'DES',
             ];
+            $trendMonths = [];
+            for ($mOffset = 6; $mOffset >= 0; $mOffset--) {
+                $dt = now()->startOfMonth()->subMonths($mOffset);
+                $trendMonths[$dt->format('Y-m')] = $monthAbbr[(int) $dt->format('n')].($mOffset === 0 ? ' (AKTIF)' : '');
+            }
 
-            $monthFormatSql = DB::connection()->getDriverName() === 'sqlite'
-                ? "strftime('%Y-%m', created_at)"
-                : "TO_CHAR(created_at, 'YYYY-MM')";
+            $driver = DB::connection()->getDriverName();
+            $monthFormatSql = match ($driver) {
+                'sqlite' => "strftime('%Y-%m', created_at)",
+                'pgsql' => "TO_CHAR(created_at, 'YYYY-MM')",
+                default => "DATE_FORMAT(created_at, '%Y-%m')",
+            };
 
             // Konsolidasi Query 2: Realisasi volume & Total biaya bulanan dalam 1 query JOIN ringkas
             $monthlyAgg = ($umkm && $partnershipIds->isNotEmpty())
@@ -879,6 +883,11 @@ class KatalogController extends Controller
         $product = SupplierProduct::find($request->input('supplier_product_id'));
         if (! $product || ! in_array($product->stock_status, ['Tersedia', 'Stok Terbatas'])) {
             return redirect()->back()->with('error', 'Mohon maaf, komoditas ini sedang tidak tersedia (stok habis).');
+        }
+
+        $requestedVolume = (float) ($request->input('volume_per_delivery') ?? $request->input('volume') ?? 0);
+        if ($product->stock_capacity !== null && (float) $product->stock_capacity > 0 && $requestedVolume > (float) $product->stock_capacity) {
+            return redirect()->back()->with('error', 'Volume per pengiriman melebihi kapasitas stok pemasok yang tersedia.');
         }
 
         // MOCK LOGIN FOR DEMO PURPOSES:
