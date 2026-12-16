@@ -33,7 +33,7 @@ class CollaborativeSupplyPlanningController extends Controller
         $validated = $request->validate([
             'supplier_id' => ['required', 'uuid', 'exists:supplier_profiles,id'],
             'commodity_name' => ['required', 'string', 'max:255'],
-            'estimated_quantity' => ['required', 'numeric', 'min:0.1', 'max:1000000'],
+            'estimated_quantity' => ['required', 'numeric', 'gt:0', 'max:1000000'],
             'unit' => ['required', 'string', 'max:20'],
             'period_month_year' => ['required', 'string', 'max:50'],
             'notes' => ['nullable', 'string', 'max:1000'],
@@ -43,7 +43,7 @@ class CollaborativeSupplyPlanningController extends Controller
             'commodity_name.required' => 'Nama komoditas bahan baku wajib diisi.',
             'estimated_quantity.required' => 'Estimasi kuantitas kebutuhan wajib diisi.',
             'estimated_quantity.numeric' => 'Estimasi kuantitas harus berupa angka valid.',
-            'estimated_quantity.min' => 'Estimasi kuantitas minimal 0.1.',
+            'estimated_quantity.gt' => 'Estimasi kuantitas harus lebih besar dari 0.',
             'period_month_year.required' => 'Periode bulan/tahun target wajib ditentukan.',
             'unit.required' => 'Satuan bahan baku wajib ditentukan.',
         ]);

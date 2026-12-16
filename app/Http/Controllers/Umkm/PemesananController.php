@@ -41,11 +41,20 @@ class PemesananController extends Controller
     {
         $request->validate([
             'schedule_id' => ['required', 'uuid', 'exists:partnership_delivery_schedules,id'],
+            'quantity' => ['nullable', 'numeric', 'gt:0'],
+        ], [
+            'quantity.numeric' => 'Jumlah pesanan harus berupa angka yang valid.',
+            'quantity.gt' => 'Jumlah pesanan harus lebih besar dari 0.',
         ]);
 
         $schedule = PartnershipDeliverySchedule::with(['partnership.supplier', 'supplierProduct'])->findOrFail($request->input('schedule_id'));
         $partnership = $schedule->partnership;
         $product = $schedule->supplierProduct;
+
+        $umkm = Auth::user()?->umkmProfile;
+        if ($umkm && $partnership && $partnership->umkm_id !== $umkm->id) {
+            abort(403, 'Anda tidak memiliki hak akses terhadap jadwal kemitraan ini.');
+        }
 
         $isContractActive = $partnership && in_array(strtolower((string) $partnership->status), ['active', 'approved', 'disetujui']);
         if (! $isContractActive) {
@@ -63,12 +72,31 @@ class PemesananController extends Controller
             return redirect()->back()->with('error', 'Komoditas pada jadwal pengiriman ini tidak ditemukan.');
         }
 
-        $volume = (float) $schedule->volume_per_delivery;
+        $volume = $request->filled('quantity')
+            ? (float) $request->input('quantity')
+            : (float) $schedule->volume_per_delivery;
+
+        if ($volume <= 0) {
+            $qtyError = 'Jumlah pesanan harus lebih besar dari 0.';
+
+            if ($request->wantsJson() || $request->ajax()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $qtyError,
+                ], 422);
+            }
+
+            return redirect()->back()
+                ->with('error', $qtyError)
+                ->withErrors(['quantity' => $qtyError, 'schedule_id' => $qtyError]);
+        }
+
         $price = (float) ($product->price ?? 0);
         $total = $volume * $price;
 
         $availableStock = $product->parseNumericStockCapacity();
-        if (strtolower((string) $product->stock_status) === 'habis' || ($availableStock !== null && $volume > $availableStock)) {
+        $isOutOfStock = in_array(strtolower((string) $product->stock_status), ['habis', 'stok habis'], true);
+        if ($isOutOfStock || ($availableStock !== null && ($availableStock <= 0 || $volume > $availableStock))) {
             $stockError = 'Jumlah pesanan melebihi stok komoditas yang tersedia.';
 
             if ($request->wantsJson() || $request->ajax()) {

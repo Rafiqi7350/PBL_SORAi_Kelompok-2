@@ -903,15 +903,34 @@ class ContractMonitoringTest extends TestCase
         $activateResponse->assertRedirect(route('supplier.contract-monitoring.index'));
         $this->assertSame(Partnership::STATUS_ACTIVE, $partnership->fresh()->status);
 
-        $schedule->update(['is_auto_order_active' => true]);
+        $schedule->refresh()->update(['is_auto_order_active' => true]);
 
         $terminateResponse = $this->actingAs($supplierUser)->patch(
             route('supplier.contract-monitoring.status.update', $partnership->id),
-            ['action' => 'terminate']
+            [
+                'action' => 'terminate',
+                'termination_reason' => 'Stok bahan baku dihentikan sementara oleh pemasok.',
+            ]
         );
 
         $terminateResponse->assertRedirect(route('supplier.contract-monitoring.index'));
+        $freshPartnership = $partnership->fresh();
+        $this->assertSame(Partnership::STATUS_ACTIVE, $freshPartnership->status);
+        $this->assertSame(Partnership::COMPLETION_STATUS_PENDING, $freshPartnership->completion_status);
+        $this->assertSame(Partnership::COMPLETION_BY_SUPPLIER, $freshPartnership->completion_requested_by);
+        $this->assertTrue($schedule->fresh()->is_auto_order_active);
+
+        $umkmUser = $umkm->user;
+        $approveTerminationResponse = $this->actingAs($umkmUser)->postJson(
+            route('umkm.suppliers.completion.approve', [
+                'supplierId' => $supplier->id,
+                'partnership' => $partnership->id,
+            ])
+        );
+
+        $approveTerminationResponse->assertOk();
         $this->assertSame(Partnership::STATUS_TERMINATED, $partnership->fresh()->status);
+        $this->assertSame(Partnership::COMPLETION_STATUS_APPROVED, $partnership->fresh()->completion_status);
         $this->assertFalse($schedule->fresh()->is_auto_order_active);
     }
 

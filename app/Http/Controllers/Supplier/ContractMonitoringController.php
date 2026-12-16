@@ -7,6 +7,7 @@ use App\Models\Partnership;
 use App\Models\PartnershipEvaluation;
 use App\Services\Contract\ContractMonitoringService;
 use App\Services\Reliability\UmkmReliabilityScoreService;
+use App\Support\InputSanitizer;
 use Carbon\Carbon;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -34,7 +35,7 @@ class ContractMonitoringController extends Controller
         $search = trim((string) $request->input('search', ''));
         $statusFilter = strtolower(trim((string) $request->input('status', 'all')));
 
-        if (! in_array($statusFilter, ['all', 'active', 'attention', 'overdue', 'inactive'], true)) {
+        if (! in_array($statusFilter, ['all', 'active', 'attention', 'completion_requested', 'overdue', 'inactive'], true)) {
             $statusFilter = 'all';
         }
 
@@ -80,17 +81,24 @@ class ContractMonitoringController extends Controller
                 ->with('error', 'Silakan daftarkan profil Pemasok terlebih dahulu.');
         }
 
-        $contractModel = $this->findSupplierContractOrFail($partnership, [
+        $contractModel = $this->findSupplierContractOrFail($partnership);
+
+        $umkmPartnerships = Partnership::with([
             'umkm.latestReliabilityScore',
             'deliverySchedules.supplierProduct.commodity',
-            'orders.items',
+            'orders.items.supplierProduct.commodity',
             'orders.review',
             'orders.payments',
-            'orders.shipmentConfirmation',
+            'orders.shipmentConfirmations',
             'evaluations',
-        ]);
+        ])
+            ->where('supplier_id', $supplier->id)
+            ->where('umkm_id', $contractModel->umkm_id)
+            ->whereRaw("LOWER(COALESCE(status, '')) NOT IN ('pending', 'menunggu', 'dalam_review', 'rejected', 'ditolak', 'cancelled', 'dibatalkan')")
+            ->latest()
+            ->get();
 
-        $contract = $this->contractService->mapPartnershipToContractItem($contractModel);
+        $contract = $this->contractService->mapUmkmPartnershipsToContractItem($umkmPartnerships);
 
         return view('supplier.contract-monitoring.show', compact('contract', 'contractModel', 'supplier'));
     }
@@ -226,46 +234,200 @@ class ContractMonitoringController extends Controller
     }
 
     /**
-     * Ubah status siklus hidup kontrak (aktifkan, jeda sementara, atau hentikan).
+     * Ubah status siklus hidup kontrak (aktifkan, jeda sementara, atau ajukan pemberhentian menunggu persetujuan UMKM).
      */
     public function updateStatus(Request $request, string $partnership): RedirectResponse
     {
-        $contract = $this->findSupplierContractOrFail($partnership, ['deliverySchedules']);
-
-        if ($contract->isTerminatedStatus()) {
-            return redirect()->back()
-                ->with('error', 'Kontrak yang telah dihentikan bersifat final dan tidak dapat dijeda atau diaktifkan kembali.');
-        }
+        $contract = $this->findSupplierContractOrFail($partnership, ['deliverySchedules', 'umkm']);
 
         $validated = $request->validate([
             'action' => ['required', 'string', 'in:activate,pause,terminate'],
+            'termination_reason' => ['nullable', 'string', 'max:1000'],
         ], [
             'action.required' => 'Aksi perubahan status kontrak wajib dipilih.',
             'action.in' => 'Aksi status kontrak tidak valid.',
         ]);
 
         $action = $validated['action'];
+        $isTerminated = $contract->isTerminatedStatus();
 
-        DB::transaction(function () use ($contract, $action): void {
+        if ($isTerminated && $action !== 'activate') {
+            return redirect()->back()
+                ->with('error', 'Kontrak yang telah dihentikan / berakhir hanya dapat diaktifkan kembali.');
+        }
+
+        if ($action === 'terminate') {
+            if ($contract->hasPendingCompletionRequest()) {
+                $pendingMsg = $contract->isCompletionRequestedBy(Partnership::COMPLETION_BY_UMKM)
+                    ? "Mitra UMKM sudah mengajukan penyelesaian untuk kontrak {$contract->contract_code}. Silakan tinjau dan setujui pengajuan tersebut."
+                    : "Pengajuan pemberhentian kontrak {$contract->contract_code} sudah dikirim dan sedang menunggu persetujuan dari UMKM.";
+
+                return redirect()->back()->with('error', $pendingMsg);
+            }
+
+            $sanitizedReason = InputSanitizer::sanitize($validated['termination_reason'] ?? '');
+            $reason = $sanitizedReason !== '' ? $sanitizedReason : 'Pengajuan pemberhentian kontrak oleh pemasok.';
+
+            $contract->update([
+                'completion_status' => Partnership::COMPLETION_STATUS_PENDING,
+                'completion_requested_by' => Partnership::COMPLETION_BY_SUPPLIER,
+                'completion_reason' => $reason,
+                'completion_requested_at' => now(),
+                'completion_responded_at' => null,
+                'completion_rejection_reason' => null,
+            ]);
+
+            $umkmName = $contract->umkm?->business_name ?? 'Mitra UMKM';
+            $redirect = $request->input('redirect_to') === 'show'
+                ? redirect()->route('supplier.contract-monitoring.show', $contract->id)
+                : redirect()->route('supplier.contract-monitoring.index');
+
+            return $redirect->with(
+                'success',
+                "✓ Pengajuan pemberhentian kontrak {$contract->contract_code} berhasil dikirim ke {$umkmName} dan menunggu persetujuan UMKM."
+            );
+        }
+
+        $applyAllUmkm = $request->boolean('apply_to_all_umkm_contracts');
+
+        DB::transaction(function () use ($contract, $action, $applyAllUmkm): void {
             if ($action === 'activate') {
-                $contract->update(['status' => Partnership::STATUS_ACTIVE]);
-            } elseif ($action === 'pause') {
-                $contract->update(['status' => Partnership::STATUS_PAUSED]);
-                $contract->deliverySchedules()->update(['is_auto_order_active' => false]);
+                $targets = $applyAllUmkm
+                    ? Partnership::with('deliverySchedules')
+                        ->where('supplier_id', $contract->supplier_id)
+                        ->where('umkm_id', $contract->umkm_id)
+                        ->whereRaw("LOWER(COALESCE(status, '')) NOT IN ('pending', 'menunggu', 'dalam_review', 'rejected', 'ditolak', 'cancelled', 'dibatalkan')")
+                        ->get()
+                    : collect([$contract]);
+
+                foreach ($targets as $target) {
+                    $wasTerminated = $target->isTerminatedStatus();
+                    $updatePayload = ['status' => Partnership::STATUS_ACTIVE];
+
+                    if ($wasTerminated) {
+                        $updatePayload = array_merge($updatePayload, [
+                            'completion_status' => null,
+                            'completion_requested_by' => null,
+                            'completion_reason' => null,
+                            'completion_requested_at' => null,
+                            'completion_responded_at' => null,
+                            'completion_rejection_reason' => null,
+                        ]);
+                    }
+
+                    $target->update($updatePayload);
+
+                    if ($wasTerminated) {
+                        $target->deliverySchedules()->update(['is_auto_order_active' => true]);
+                    }
+                }
             } else {
-                $contract->update(['status' => Partnership::STATUS_TERMINATED]);
+                $contract->update(['status' => Partnership::STATUS_PAUSED]);
                 $contract->deliverySchedules()->update(['is_auto_order_active' => false]);
             }
         });
 
-        $message = match ($action) {
-            'activate' => "✓ Kontrak {$contract->contract_code} berhasil diaktifkan kembali.",
-            'pause' => "✓ Kontrak {$contract->contract_code} berhasil dijeda sementara dan Auto-Order dinonaktifkan.",
-            default => "✓ Kontrak {$contract->contract_code} telah dihentikan dan Auto-Order dinonaktifkan.",
-        };
+        $message = $action === 'activate'
+            ? ($isTerminated
+                ? "✓ Kontrak {$contract->contract_code} berhasil diaktifkan kembali dan siap digunakan."
+                : "✓ Kontrak {$contract->contract_code} berhasil diaktifkan kembali.")
+            : "✓ Kontrak {$contract->contract_code} berhasil dijeda sementara dan Auto-Order dinonaktifkan.";
 
-        return redirect()->route('supplier.contract-monitoring.index')
-            ->with('success', $message);
+        $redirect = $request->input('redirect_to') === 'show'
+            ? redirect()->route('supplier.contract-monitoring.show', $contract->id)
+            : redirect()->route('supplier.contract-monitoring.index');
+
+        return $redirect->with('success', $message);
+    }
+
+    /**
+     * Setujui pengajuan penyelesaian kontrak yang dikirim oleh UMKM.
+     */
+    public function approveCompletion(Request $request, string $partnership): RedirectResponse
+    {
+        $contract = $this->findSupplierContractOrFail($partnership, ['deliverySchedules.supplierProduct.commodity', 'umkm']);
+
+        if ($contract->isTerminatedStatus()) {
+            return redirect()->back()
+                ->with('error', 'Kontrak ini sudah diselesaikan atau dihentikan sebelumnya.');
+        }
+
+        if (! $contract->isCompletionRequestedBy(Partnership::COMPLETION_BY_UMKM)) {
+            return redirect()->back()
+                ->with('error', 'Kontrak ini tidak memiliki pengajuan penyelesaian dari UMKM yang menunggu persetujuan Anda.');
+        }
+
+        $commodityName = $contract->deliverySchedules->first()?->supplierProduct?->commodity?->name ?? 'Komoditas Kemitraan';
+
+        DB::transaction(function () use ($contract): void {
+            $contract->update([
+                'status' => Partnership::STATUS_COMPLETED,
+                'completion_status' => Partnership::COMPLETION_STATUS_APPROVED,
+                'completion_responded_at' => now(),
+                'completion_rejection_reason' => null,
+            ]);
+
+            $contract->deliverySchedules()->update(['is_auto_order_active' => false]);
+        });
+
+        $redirect = $request->input('redirect_to') === 'show'
+            ? redirect()->route('supplier.contract-monitoring.show', $contract->id)
+            : redirect()->route('supplier.contract-monitoring.index');
+
+        return $redirect->with(
+            'success',
+            "✓ Penyelesaian kontrak {$contract->contract_code} ({$commodityName}) disetujui. Kontrak kini selesai dan Auto-Order dinonaktifkan."
+        );
+    }
+
+    /**
+     * Tolak pengajuan penyelesaian kontrak dari UMKM disertai alasan penolakan.
+     */
+    public function rejectCompletion(Request $request, string $partnership): RedirectResponse
+    {
+        $contract = $this->findSupplierContractOrFail($partnership, ['deliverySchedules.supplierProduct.commodity', 'umkm']);
+
+        if ($contract->isTerminatedStatus()) {
+            return redirect()->back()
+                ->with('error', 'Kontrak ini sudah berakhir dan tidak dapat memproses penolakan penyelesaian.');
+        }
+
+        if (! $contract->isCompletionRequestedBy(Partnership::COMPLETION_BY_UMKM)) {
+            return redirect()->back()
+                ->with('error', 'Kontrak ini tidak memiliki pengajuan penyelesaian dari UMKM yang menunggu persetujuan Anda.');
+        }
+
+        $validated = $request->validate([
+            'rejection_reason' => ['required', 'string', 'min:3', 'max:1000'],
+        ], [
+            'rejection_reason.required' => 'Alasan penolakan penyelesaian kontrak wajib diisi.',
+            'rejection_reason.min' => 'Alasan penolakan minimal 3 karakter.',
+            'rejection_reason.max' => 'Alasan penolakan maksimal 1000 karakter.',
+        ]);
+
+        $sanitizedReason = InputSanitizer::sanitize($validated['rejection_reason']);
+        if (mb_strlen($sanitizedReason) < 3) {
+            return redirect()->back()
+                ->withInput()
+                ->withErrors(['rejection_reason' => 'Alasan penolakan minimal 3 karakter yang valid.']);
+        }
+
+        $commodityName = $contract->deliverySchedules->first()?->supplierProduct?->commodity?->name ?? 'Komoditas Kemitraan';
+
+        $contract->update([
+            'completion_status' => Partnership::COMPLETION_STATUS_REJECTED,
+            'completion_responded_at' => now(),
+            'completion_rejection_reason' => $sanitizedReason,
+        ]);
+
+        $redirect = $request->input('redirect_to') === 'show'
+            ? redirect()->route('supplier.contract-monitoring.show', $contract->id)
+            : redirect()->route('supplier.contract-monitoring.index');
+
+        return $redirect->with(
+            'success',
+            "Pengajuan penyelesaian kontrak {$contract->contract_code} ({$commodityName}) ditolak. Kontrak tetap berjalan aktif."
+        );
     }
 
     /**
@@ -283,7 +445,7 @@ class ContractMonitoringController extends Controller
 
         return Partnership::with($relations)
             ->where('supplier_id', $supplier->id)
-            ->whereRaw("LOWER(COALESCE(status, '')) NOT IN ('pending', 'menunggu', 'dalam_review', 'rejected', 'ditolak')")
+            ->whereRaw("LOWER(COALESCE(status, '')) NOT IN ('pending', 'menunggu', 'dalam_review', 'rejected', 'ditolak', 'cancelled', 'dibatalkan')")
             ->findOrFail($partnershipId);
     }
 }

@@ -186,7 +186,7 @@
                                 {{-- 2. Pemesan --}}
                                 <td class="py-4 px-5 space-y-0.5">
                                     <span class="text-[13px] font-bold text-slate-900 block">
-                                        {{ $order->partnership?->umkm?->restaurant_name ?? 'Dapur UMKM' }}
+                                        {{ $order->partnership?->umkm?->business_name ?? 'Dapur UMKM' }}
                                     </span>
                                     <span class="text-xs text-slate-500 block">
                                         {{ $order->partnership?->umkm?->owner_name ?? 'Mitra UMKM' }}
@@ -273,7 +273,7 @@
                                                     @click="openKirimModal({
                                                         id: '{{ $order->id }}',
                                                         orderCode: '{{ strtoupper(substr($order->id, 0, 8)) }}',
-                                                        restaurant: '{{ addslashes($order->partnership?->umkm?->restaurant_name ?? 'Dapur UMKM') }}',
+                                                        restaurant: '{{ addslashes($order->partnership?->umkm?->business_name ?? 'Dapur UMKM') }}',
                                                         commodity: '{{ addslashes($commodityName) }}',
                                                         unit: '{{ $unit }}',
                                                         orderedQty: {{ $orderedQty }},
@@ -287,7 +287,7 @@
                                                     @click="openKirimBatch1Modal({
                                                         id: '{{ $order->id }}',
                                                         orderCode: '{{ strtoupper(substr($order->id, 0, 8)) }}',
-                                                        restaurant: '{{ addslashes($order->partnership?->umkm?->restaurant_name ?? 'Dapur UMKM') }}',
+                                                        restaurant: '{{ addslashes($order->partnership?->umkm?->business_name ?? 'Dapur UMKM') }}',
                                                         commodity: '{{ addslashes($commodityName) }}',
                                                         unit: '{{ $unit }}',
                                                         qty: {{ (float) ($batch1->shipped_quantity ?? 0) }},
@@ -301,7 +301,7 @@
                                                     @click="openBackorderModal({
                                                         id: '{{ $order->id }}',
                                                         orderCode: '{{ strtoupper(substr($order->id, 0, 8)) }}',
-                                                        restaurant: '{{ addslashes($order->partnership?->umkm?->restaurant_name ?? 'Dapur UMKM') }}',
+                                                        restaurant: '{{ addslashes($order->partnership?->umkm?->business_name ?? 'Dapur UMKM') }}',
                                                         commodity: '{{ addslashes($commodityName) }}',
                                                         unit: '{{ $unit }}',
                                                         remainingQty: {{ $remainingQty }}
@@ -317,7 +317,7 @@
                                                     orderCode: '{{ strtoupper(substr($order->id, 0, 8)) }}',
                                                     orderDate: '{{ $order->order_date ? $order->order_date->format('d M Y') : '-' }}',
                                                     deliveryDate: '{{ $order->delivery_date ? $order->delivery_date->format('d M Y') : '-' }}',
-                                                    restaurant: '{{ addslashes($order->partnership?->umkm?->restaurant_name ?? 'Dapur UMKM') }}',
+                                                    restaurant: '{{ addslashes($order->partnership?->umkm?->business_name ?? 'Dapur UMKM') }}',
                                                     owner: '{{ addslashes($order->partnership?->umkm?->owner_name ?? 'Mitra UMKM') }}',
                                                     phone: '{{ addslashes($order->partnership?->umkm?->user?->phone_number ?? $order->partnership?->umkm?->phone ?? '-') }}',
                                                     address: '{{ addslashes($order->partnership?->umkm?->address ?? 'Alamat Dapur Terdaftar') }}',

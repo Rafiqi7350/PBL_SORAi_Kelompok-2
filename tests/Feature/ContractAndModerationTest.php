@@ -282,7 +282,7 @@ class ContractAndModerationTest extends TestCase
         $this->assertSame(Partnership::STATUS_ACTIVE, $partnership->fresh()->status);
     }
 
-    // UT-MOD-08: Kontrak terminated menolak transisi paused maupun active
+    // UT-MOD-08: Kontrak terminated menolak pause dan dapat diaktifkan kembali
     public function test_terminated_contract_rejects_resume_and_pause(): void
     {
         $partnership = Partnership::create([
@@ -291,15 +291,16 @@ class ContractAndModerationTest extends TestCase
             'status' => Partnership::STATUS_TERMINATED,
         ]);
 
-        $resumeResponse = $this->actingAs($this->supplierUser)
-            ->patch(route('supplier.contract-monitoring.status.update', $partnership->id), ['action' => 'activate']);
-        $resumeResponse->assertSessionHas('error');
-        $this->assertSame(Partnership::STATUS_TERMINATED, $partnership->fresh()->status);
-
         $pauseResponse = $this->actingAs($this->supplierUser)
             ->patch(route('supplier.contract-monitoring.status.update', $partnership->id), ['action' => 'pause']);
         $pauseResponse->assertSessionHas('error');
         $this->assertSame(Partnership::STATUS_TERMINATED, $partnership->fresh()->status);
+
+        $resumeResponse = $this->actingAs($this->supplierUser)
+            ->patch(route('supplier.contract-monitoring.status.update', $partnership->id), ['action' => 'activate']);
+        $resumeResponse->assertRedirect(route('supplier.contract-monitoring.index'));
+        $resumeResponse->assertSessionHas('success');
+        $this->assertSame(Partnership::STATUS_ACTIVE, $partnership->fresh()->status);
     }
 
     // UT-MOD-09: Relasi Eloquent model kontrak mengembalikan entitas terkait

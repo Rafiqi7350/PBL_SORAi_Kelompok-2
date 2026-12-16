@@ -28,11 +28,24 @@ use App\Http\Middleware\EnsureUserIsAdmin;
 use App\Http\Middleware\EnsureUserIsSupplier;
 use App\Http\Middleware\EnsureUserIsUmkm;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Storage;
 
 /* Midtrans Webhook Notification Route (Exempt from CSRF) */
 Route::post('/midtrans/notification', [MidtransWebhookController::class, 'handleNotification'])->name('midtrans.notification');
 
 Route::get('/favicon.ico', fn () => response()->file(public_path('favicon.ico')));
+
+Route::get('/media/{path}', function (string $path) {
+    $cleanPath = ltrim(str_replace(['..', '\\'], ['', '/'], $path), '/');
+    if ($cleanPath === '' || ! Storage::disk('public')->exists($cleanPath)) {
+        abort(404);
+    }
+
+    return Storage::disk('public')->response($cleanPath, null, [
+        'X-Content-Type-Options' => 'nosniff',
+        'Cache-Control' => 'public, max-age=86400',
+    ]);
+})->where('path', '.*')->name('media.public');
 
 Route::get('/', function () {
     return view('landing.index');
@@ -87,6 +100,10 @@ Route::prefix('umkm')->name('umkm.')->middleware(EnsureUserIsUmkm::class)->group
     /* Indikator Performa Kerja Sama Pemasok (Supplier Performance Tracker) */
     Route::get('/suppliers/{supplierId}/performance', [SupplierPerformanceController::class, 'show'])->name('suppliers.performance');
     Route::post('/suppliers/{supplierId}/recalculate-performance', [SupplierPerformanceController::class, 'recalculate'])->name('suppliers.recalculate-performance');
+    Route::post('/suppliers/{supplierId}/request-completion', [SupplierPerformanceController::class, 'requestCompletion'])->name('suppliers.request-completion');
+    Route::post('/suppliers/{supplierId}/contracts/{partnership}/status', [SupplierPerformanceController::class, 'updateContractStatus'])->name('suppliers.contract.status');
+    Route::post('/suppliers/{supplierId}/contracts/{partnership}/approve-completion', [SupplierPerformanceController::class, 'approveCompletion'])->name('suppliers.completion.approve');
+    Route::post('/suppliers/{supplierId}/contracts/{partnership}/reject-completion', [SupplierPerformanceController::class, 'rejectCompletion'])->name('suppliers.completion.reject');
 
     /* Kelola Akun & Profil UMKM */
     Route::get('/akun', [UmkmAccountController::class, 'edit'])->name('account.edit');
@@ -141,6 +158,8 @@ Route::prefix('supplier')->name('supplier.')->middleware(EnsureUserIsSupplier::c
     Route::patch('/contract-monitoring/{partnership}/extend', [ContractMonitoringController::class, 'extendContract'])->name('contract-monitoring.extend');
     Route::patch('/contract-monitoring/{partnership}/toggle-auto-order', [ContractMonitoringController::class, 'toggleAutoOrder'])->name('contract-monitoring.toggle-auto-order');
     Route::patch('/contract-monitoring/{partnership}/status', [ContractMonitoringController::class, 'updateStatus'])->name('contract-monitoring.status.update');
+    Route::patch('/contract-monitoring/{partnership}/completion/approve', [ContractMonitoringController::class, 'approveCompletion'])->name('contract-monitoring.completion.approve');
+    Route::patch('/contract-monitoring/{partnership}/completion/reject', [ContractMonitoringController::class, 'rejectCompletion'])->name('contract-monitoring.completion.reject');
 
     /* Skor Keandalan Mitra UMKM & Manajemen Fasilitas TOP */
     Route::get('/umkm/{umkmId}/reliability-score', [UmkmReliabilityController::class, 'show'])->name('umkm.reliability-score');

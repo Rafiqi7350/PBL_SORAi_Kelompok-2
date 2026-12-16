@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Facades\Storage;
 
 class SupplierProduct extends Model
 {
@@ -58,13 +59,27 @@ class SupplierProduct extends Model
             }
 
             $relativePath = ltrim($imageUrl, '/');
-            if (file_exists(public_path($relativePath))) {
-                return asset($imageUrl);
+
+            if (str_starts_with($relativePath, 'storage/')) {
+                $storagePath = substr($relativePath, strlen('storage/'));
+                if ($storagePath !== '' && Storage::disk('public')->exists($storagePath)) {
+                    return route('media.public', ['path' => $storagePath], false);
+                }
+
+                if (file_exists(public_path($relativePath))) {
+                    return '/'.$relativePath;
+                }
+
+                // Jika file fisik belum ada di storage lokal, fallback ke domain production sorai.web.id
+                return 'https://sorai.web.id/'.$relativePath;
             }
 
-            // Jika file fisik belum ada di storage lokal, fallback ke domain production sorai.web.id
-            if (str_starts_with($imageUrl, '/storage/') || str_starts_with($imageUrl, 'storage/')) {
-                return 'https://sorai.web.id/'.ltrim($imageUrl, '/');
+            if (Storage::disk('public')->exists($relativePath)) {
+                return route('media.public', ['path' => $relativePath], false);
+            }
+
+            if (file_exists(public_path($relativePath))) {
+                return '/'.$relativePath;
             }
 
             return asset($imageUrl);
@@ -128,7 +143,7 @@ class SupplierProduct extends Model
         $suffix = preg_replace('/^[0-9]+(?:\.[0-9]+)?/', '', $raw) ?? '';
 
         $this->stock_capacity = $formatted.$suffix;
-        $this->stock_status = $updated > 0 ? 'Tersedia' : 'Habis';
+        $this->stock_status = $updated > 0 ? 'Tersedia' : 'Stok Habis';
         $this->save();
     }
 }

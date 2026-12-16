@@ -21,6 +21,18 @@ class Partnership extends Model
 
     public const STATUS_TERMINATED = 'terminated';
 
+    public const STATUS_COMPLETED = 'completed';
+
+    public const COMPLETION_STATUS_PENDING = 'pending';
+
+    public const COMPLETION_STATUS_APPROVED = 'approved';
+
+    public const COMPLETION_STATUS_REJECTED = 'rejected';
+
+    public const COMPLETION_BY_UMKM = 'umkm';
+
+    public const COMPLETION_BY_SUPPLIER = 'supplier';
+
     protected $fillable = [
         'umkm_id',
         'supplier_id',
@@ -29,6 +41,12 @@ class Partnership extends Model
         'term_of_payment_days',
         'credit_limit',
         'rejection_reason',
+        'completion_status',
+        'completion_requested_by',
+        'completion_reason',
+        'completion_requested_at',
+        'completion_responded_at',
+        'completion_rejection_reason',
     ];
 
     protected function casts(): array
@@ -36,6 +54,8 @@ class Partnership extends Model
         return [
             'term_of_payment_days' => 'integer',
             'credit_limit' => 'decimal:2',
+            'completion_requested_at' => 'datetime',
+            'completion_responded_at' => 'datetime',
         ];
     }
 
@@ -140,6 +160,35 @@ class Partnership extends Model
     public function isTerminatedStatus(): bool
     {
         return in_array(strtolower((string) $this->status), ['terminated', 'ended', 'completed', 'berakhir', 'dihentikan'], true);
+    }
+
+    public function hasPendingCompletionRequest(): bool
+    {
+        return strtolower((string) $this->completion_status) === self::COMPLETION_STATUS_PENDING;
+    }
+
+    public function isCompletionRejected(): bool
+    {
+        return strtolower((string) $this->completion_status) === self::COMPLETION_STATUS_REJECTED;
+    }
+
+    public function resolveCompletionRequester(): ?string
+    {
+        if (! empty($this->completion_requested_by)) {
+            return strtolower((string) $this->completion_requested_by);
+        }
+
+        if (! empty($this->completion_status)) {
+            return self::COMPLETION_BY_UMKM;
+        }
+
+        return null;
+    }
+
+    public function isCompletionRequestedBy(string $party): bool
+    {
+        return $this->hasPendingCompletionRequest()
+            && $this->resolveCompletionRequester() === strtolower($party);
     }
 
     /**
