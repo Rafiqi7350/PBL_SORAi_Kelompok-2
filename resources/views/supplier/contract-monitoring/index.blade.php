@@ -21,6 +21,13 @@
                 <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
                 <span>{{ $kpis['active_contracts_count'] }} Kontrak Aktif</span>
             </span>
+            @if(($kpis['pending_completion_count'] ?? 0) > 0)
+                <a href="{{ route('supplier.contract-monitoring.index', ['status' => 'completion_requested']) }}"
+                   class="inline-flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 transition tabular-nums">
+                    <span class="w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
+                    <span>{{ $kpis['pending_completion_count'] }} Pengajuan Selesai</span>
+                </a>
+            @endif
             @if(($kpis['overdue_invoices_count'] ?? 0) > 0 || ($kpis['expiring_soon_count'] ?? 0) > 0 || ($kpis['expired_count'] ?? 0) > 0)
                 <a href="{{ route('supplier.contract-monitoring.index', ['status' => 'attention']) }}"
                    class="inline-flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 transition tabular-nums">
@@ -146,7 +153,13 @@
                             </p>
                         </div>
                         <div class="shrink-0">
-                            @if($alert['action_type'] === 'extend')
+                            @if($alert['action_type'] === 'completion_review')
+                                <button type="button"
+                                        @click="openCompletionReviewModal(@js($alert['modal_payload']))"
+                                        class="px-3.5 py-1.5 rounded-lg text-[11px] font-semibold bg-amber-600 hover:bg-amber-700 text-white transition cursor-pointer whitespace-nowrap">
+                                    Tinjau Pengajuan
+                                </button>
+                            @elseif($alert['action_type'] === 'extend')
                                 <button type="button"
                                         @click="openExtendModal(@js($alert['modal_payload']))"
                                         class="px-3.5 py-1.5 rounded-lg text-[11px] font-semibold bg-[#ea580c] hover:bg-[#c2410c] text-white transition cursor-pointer whitespace-nowrap">
@@ -187,6 +200,12 @@
                    class="rounded-xl px-3.5 py-1.5 text-xs font-semibold transition inline-flex items-center gap-1.5 {{ $statusFilter === 'attention' ? 'bg-[#ea580c] text-white shadow-2xs' : 'border border-slate-200/90 bg-slate-50 text-slate-600 hover:bg-slate-100' }}">
                     <span>Perlu Perhatian</span>
                     <span class="rounded-full text-[10px] px-1.5 py-0.2 font-bold tabular-nums {{ $statusFilter === 'attention' ? 'bg-white text-[#ea580c]' : 'bg-amber-100 text-amber-800' }}">{{ $counts['attention'] }}</span>
+                </a>
+
+                <a href="{{ route('supplier.contract-monitoring.index', array_filter(['status' => 'completion_requested', 'search' => $search])) }}"
+                   class="rounded-xl px-3.5 py-1.5 text-xs font-semibold transition inline-flex items-center gap-1.5 {{ $statusFilter === 'completion_requested' ? 'bg-[#ea580c] text-white shadow-2xs' : 'border border-slate-200/90 bg-slate-50 text-slate-600 hover:bg-slate-100' }}">
+                    <span>Pengajuan Selesai</span>
+                    <span class="rounded-full text-[10px] px-1.5 py-0.2 font-bold tabular-nums {{ $statusFilter === 'completion_requested' ? 'bg-white text-[#ea580c]' : 'bg-amber-100 text-amber-800' }}">{{ $counts['completion_requested'] ?? 0 }}</span>
                 </a>
 
                 <a href="{{ route('supplier.contract-monitoring.index', array_filter(['status' => 'overdue', 'search' => $search])) }}"
@@ -275,11 +294,28 @@
                     <tbody class="divide-y divide-slate-100">
                         @foreach($contracts as $contract)
                             <tr class="hover:bg-slate-50/70 transition">
-                                <!-- 1. Mitra UMKM (Hanya Nama UMKM) -->
+                                <!-- 1. Mitra UMKM (Dikelompokkan per UMKM) -->
                                 <td class="py-4 px-5">
                                     <span class="font-bold text-slate-900 text-xs sm:text-sm block">
                                         {{ $contract['umkm_name'] }}
                                     </span>
+                                    @if(($contract['materials_count'] ?? 1) > 1)
+                                        <span class="text-[11px] text-slate-500 mt-0.5 block tabular-nums">
+                                            {{ $contract['materials_count'] }} Bahan Baku Terkontrak
+                                        </span>
+                                    @endif
+                                    @if($contract['has_pending_completion'] ?? false)
+                                        <span class="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                                            <span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
+                                            <span>{{ $contract['pending_completion_count'] }} Pengajuan Penyelesaian Kontrak</span>
+                                        </span>
+                                    @endif
+                                    @if($contract['has_pending_supplier_termination'] ?? false)
+                                        <span class="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
+                                            <span class="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-pulse"></span>
+                                            <span>{{ $contract['pending_supplier_termination_count'] ?? 1 }} Menunggu Persetujuan UMKM</span>
+                                        </span>
+                                    @endif
                                     <div class="sr-only" aria-hidden="true" data-contract-summary>
                                         <span>{{ $contract['contract_code'] }}</span>
                                         <span>{{ $contract['commodity_name'] }}</span>
@@ -338,6 +374,14 @@
                                 <!-- 4. Aksi (Detail Halaman Baru & Dropdown Menu) -->
                                 <td class="py-4 px-5 text-right">
                                     <div class="flex items-center justify-end gap-2" x-data="{ openMenu: false }">
+                                        @if($contract['has_pending_completion'] ?? false)
+                                            <button type="button"
+                                                    @click="openCompletionReviewModal(@js($contract['modal_payload']))"
+                                                    class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-semibold shadow-2xs transition cursor-pointer">
+                                                <span>Tinjau Selesai</span>
+                                            </button>
+                                        @endif
+
                                         <!-- Tombol Utama: Ke Halaman Detail Kontrak -->
                                         <a href="{{ route('supplier.contract-monitoring.show', $contract['id']) }}"
                                            class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-2xs transition">
@@ -732,6 +776,7 @@
                 <form :action="'{{ url('/supplier/contract-monitoring') }}/' + selectedContract.id + '/status'" method="POST" class="p-6 space-y-4 text-xs">
                     @csrf
                     @method('PATCH')
+                    <input type="hidden" name="apply_to_all_umkm_contracts" :value="statusAction === 'activate' ? '1' : '0'">
 
                     <div class="space-y-2.5">
                         <label class="block text-slate-700 font-semibold">Pilih Tindakan Status Kontrak:</label>
@@ -758,17 +803,117 @@
                                :class="statusAction === 'terminate' ? 'border-rose-500 bg-rose-50/60' : 'border-slate-200 hover:bg-slate-50'">
                             <input type="radio" name="action" value="terminate" x-model="statusAction" class="mt-0.5 text-rose-600 focus:ring-rose-500">
                             <div>
-                                <span class="font-bold text-rose-700 block">Hentikan Kontrak (Terminate)</span>
-                                <span class="text-[11px] text-slate-500 font-normal mt-0.5 block">Mengakhiri kontrak kemitraan dan mematikan seluruh jadwal Auto-Order terkait.</span>
+                                <span class="font-bold text-rose-700 block">Ajukan Pemberhentian Kontrak (Menunggu Persetujuan UMKM)</span>
+                                <span class="text-[11px] text-slate-500 font-normal mt-0.5 block">Mengirim pengajuan pemberhentian kontrak ke UMKM. Kontrak dan Auto-Order baru berhenti setelah UMKM menyetujui pengajuan Anda.</span>
                             </div>
                         </label>
                     </div>
 
+                    <div x-show="statusAction === 'terminate'" x-cloak class="space-y-1.5">
+                        <label class="block text-slate-700 font-semibold">Alasan Pemberhentian Kontrak (Opsional):</label>
+                        <textarea name="termination_reason" rows="2" placeholder="Jelaskan alasan pengajuan pemberhentian kontrak kepada UMKM..."
+                                  class="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-rose-400 focus:ring-2 focus:ring-rose-100"></textarea>
+                    </div>
+
                     <div class="flex justify-end gap-2 pt-3 border-t border-slate-100">
                         <button type="button" @click="statusModalOpen = false" class="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer">Batal</button>
-                        <button type="submit" class="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold shadow-2xs cursor-pointer">Terapkan Status</button>
+                        <button type="submit" class="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold shadow-2xs cursor-pointer"
+                                x-text="statusAction === 'terminate' ? 'Kirim Pengajuan ke UMKM' : 'Terapkan Status'"></button>
                     </div>
                 </form>
+            </template>
+        </div>
+    </div>
+
+    {{-- ===================================================== --}}
+    {{-- MODAL 5: TINJAU PENGAJUAN PENYELESAIAN KONTRAK        --}}
+    {{-- ===================================================== --}}
+    <div x-cloak x-show="completionModalOpen" class="fixed inset-0 bg-slate-950/55 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+        <div @click.away="completionModalOpen = false" class="bg-white max-w-xl w-full rounded-2xl overflow-hidden shadow-2xl border border-slate-200/80 max-h-[90vh] overflow-y-auto">
+            <div class="bg-amber-50/80 px-6 py-4 border-b border-amber-200/70 flex justify-between items-start gap-4">
+                <div>
+                    <span class="text-[11px] font-bold text-amber-800 uppercase tracking-wider block">Pengajuan Penyelesaian Kontrak</span>
+                    <h3 class="text-base sm:text-lg font-bold text-slate-900 mt-0.5" x-text="selectedContract ? selectedContract.umkm_name : ''"></h3>
+                    <p class="text-xs text-slate-600 mt-0.5">Setujui untuk mengakhiri kontrak secara resmi atau tolak jika kontrak perlu dilanjutkan.</p>
+                </div>
+                <button type="button" @click="completionModalOpen = false" class="w-8 h-8 rounded-full bg-white hover:bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-500 transition cursor-pointer shrink-0">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+                    </svg>
+                </button>
+            </div>
+
+            <template x-if="selectedContract">
+                <div class="p-6 space-y-4 text-xs">
+                    <template x-for="mat in (selectedContract.materials || []).filter(m => m.has_pending_umkm_completion)" :key="'comp-' + mat.id">
+                        <div class="rounded-xl border border-amber-200 bg-amber-50/40 p-4 space-y-3">
+                            <div class="flex items-start justify-between gap-2">
+                                <div>
+                                    <div class="flex items-center gap-2 flex-wrap">
+                                        <span class="font-bold text-sm text-slate-900" x-text="mat.commodity_name"></span>
+                                        <span class="font-mono text-[10px] font-semibold px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-600" x-text="mat.contract_code"></span>
+                                    </div>
+                                    <p class="text-[11px] text-slate-500 mt-0.5" x-text="'Diajukan pada: ' + (mat.completion_requested_at_formatted || '-')"></p>
+                                </div>
+                                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200 shrink-0">
+                                    Menunggu Keputusan
+                                </span>
+                            </div>
+
+                            <div class="bg-white rounded-lg border border-amber-200/70 p-3 text-slate-700">
+                                <span class="text-[10px] font-bold uppercase text-slate-400 block mb-0.5">Alasan UMKM:</span>
+                                <p class="leading-relaxed" x-text="mat.completion_reason || '-'"></p>
+                            </div>
+
+                            <div class="flex flex-wrap items-center justify-end gap-2 pt-1">
+                                <button type="button"
+                                        @click="rejectingMaterialId = (rejectingMaterialId === mat.id ? null : mat.id)"
+                                        class="px-3.5 py-2 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 font-semibold transition cursor-pointer">
+                                    Tolak Pengajuan
+                                </button>
+
+                                <form :action="'{{ url('/supplier/contract-monitoring') }}/' + mat.id + '/completion/approve'" method="POST">
+                                    @csrf
+                                    @method('PATCH')
+                                    <button type="submit"
+                                            class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition shadow-2xs cursor-pointer">
+                                        Setujui Selesaikan Kontrak
+                                    </button>
+                                </form>
+                            </div>
+
+                            <template x-if="rejectingMaterialId === mat.id">
+                                <form :action="'{{ url('/supplier/contract-monitoring') }}/' + mat.id + '/completion/reject'" method="POST" class="pt-3 border-t border-amber-200/70 space-y-2.5">
+                                    @csrf
+                                    @method('PATCH')
+                                    <div>
+                                        <label class="block text-[11px] font-semibold text-slate-700 mb-1">Alasan Penolakan <span class="text-rose-500">*</span></label>
+                                        <textarea name="rejection_reason"
+                                                  required
+                                                  minlength="5"
+                                                  rows="2"
+                                                  placeholder="Jelaskan alasan kontrak belum dapat diselesaikan saat ini..."
+                                                  class="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500"></textarea>
+                                    </div>
+                                    <div class="flex justify-end gap-2">
+                                        <button type="button" @click="rejectingMaterialId = null" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 font-semibold cursor-pointer">Batal</button>
+                                        <button type="submit" class="px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer">Kirim Penolakan</button>
+                                    </div>
+                                </form>
+                            </template>
+                        </div>
+                    </template>
+
+                    <div class="flex items-center justify-between pt-2 border-t border-slate-100">
+                        <a :href="'{{ url('/supplier/contract-monitoring') }}/' + selectedContract.id"
+                           class="text-xs font-semibold text-[#ea580c] hover:underline">
+                            Lihat Detail Lengkap Semua Bahan Baku &rarr;
+                        </a>
+                        <button type="button" @click="completionModalOpen = false" class="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer">
+                            Tutup
+                        </button>
+                    </div>
+                </div>
             </template>
         </div>
     </div>
@@ -783,6 +928,8 @@
             evaluateModalOpen: false,
             extendModalOpen: false,
             statusModalOpen: false,
+            completionModalOpen: false,
+            rejectingMaterialId: null,
 
             evalPeriod: @js(now()->locale('id')->translatedFormat('F Y')),
             evalTargetVolume: 100,
@@ -830,6 +977,12 @@
                 this.selectedContract = contract;
                 this.statusAction = contract.lifecycle_status === 'active' ? 'pause' : 'activate';
                 this.statusModalOpen = true;
+            },
+
+            openCompletionReviewModal(contract) {
+                this.selectedContract = contract;
+                this.rejectingMaterialId = null;
+                this.completionModalOpen = true;
             }
         };
     }

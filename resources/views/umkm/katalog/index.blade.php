@@ -22,6 +22,12 @@
             payingOrder: null,
             selectedPaymentMethod: 'bca',
             previewAutoOrder: null,
+            previewOrderQty: 0,
+            openPreviewAutoOrderModal: function(autoOrd) {
+                this.previewAutoOrder = autoOrd;
+                var defaultQty = parseFloat(autoOrd && autoOrd.qty ? autoOrd.qty : 0);
+                this.previewOrderQty = (!isNaN(defaultQty) && defaultQty > 0) ? defaultQty : 1;
+            },
             ratingInputOrder: null,
             stars: 5,
             reviewText: '',
@@ -310,7 +316,7 @@
                 return ym;
             },
 
-            formVolume: 0,
+            formVolume: 1,
             formFrequency: '2x Seminggu (Senin & Kamis)',
             formDays: ['Senin', 'Kamis'],
             formTime: '05:30',
@@ -337,7 +343,7 @@
 
             openAjukanModal: function(commodity) {
                 this.selectedCommodity = commodity;
-                this.formVolume = 0;
+                this.formVolume = 1;
                 this.formFrequency = '2x Seminggu (Senin & Kamis)';
                 this.formDays = ['Senin', 'Kamis'];
                 this.formTime = '05:30';
@@ -1086,6 +1092,17 @@
             isLoadingPerformance: false,
             isRecalculatingPerformance: false,
             recalculatingSupplierId: null,
+            completionSelectedIds: [],
+            completionReason: '',
+            completionSubmitting: false,
+            completionError: '',
+            confirmingCompletionRequest: false,
+            supplierTerminationRejectingId: null,
+            supplierTerminationRejectReason: '',
+            supplierTerminationActionSubmitting: false,
+            contractStatusActionSubmitting: false,
+            contractInlineActions: {},
+            contractInlineReasons: {},
             monitoringSearchQuery: '',
             monitoringGradeFilter: 'all',
             monitoringCurrentPage: 1,
@@ -1103,6 +1120,9 @@
                             company_name: @json($sup?->company_name ?? 'Pemasok Mitra'),
                             warehouse_address: @json($sup?->warehouse_address ?? 'Area Lokal'),
                             commodity_name: @json($item['commodity_name'] ?? ''),
+                            contracts_count: {{ (int) ($item['contracts_count'] ?? 1) }},
+                            pending_completion_count: {{ (int) ($item['pending_completion_count'] ?? 0) }},
+                            pending_supplier_termination_count: {{ (int) ($item['pending_supplier_termination_count'] ?? 0) }},
                             final_score: {{ (float) ($score?->final_score ?? 100.0) }},
                             star_rating: {{ (float) ($score?->star_rating ?? 5.0) }},
                             grade: '{{ $score?->grade ?? "UNRATED" }}',
@@ -1224,6 +1244,12 @@
                 var self = this;
                 self.isLoadingPerformance = true;
                 self.selectedSupplierPerformance = null;
+                self.completionSelectedIds = [];
+                self.completionReason = '';
+                self.completionError = '';
+                self.confirmingCompletionRequest = false;
+                self.supplierTerminationRejectingId = null;
+                self.supplierTerminationRejectReason = '';
                 var url = '{{ url("umkm/suppliers") }}/' + supplierId + '/performance';
                 if (partnershipId) {
                     url += '?partnership_id=' + partnershipId;
@@ -1239,6 +1265,7 @@
                     self.isLoadingPerformance = false;
                     if (json.status === 'success') {
                         self.selectedSupplierPerformance = json.data;
+                        self.initCompletionSelection(json.data);
                     } else {
                         alert('Gagal memuat evaluasi performa pemasok.');
                     }
@@ -1246,6 +1273,271 @@
                 .catch(function(err) {
                     self.isLoadingPerformance = false;
                     alert('Terjadi kendala jaringan saat memuat data performa.');
+                });
+            },
+
+            initCompletionSelection: function(data) {
+                var contracts = (data && Array.isArray(data.contracts)) ? data.contracts : [];
+                var eligible = contracts.filter(function(c) { return !!c.can_request_completion; });
+                if (eligible.length === 1) {
+                    this.completionSelectedIds = [String(eligible[0].id)];
+                } else {
+                    this.completionSelectedIds = [];
+                }
+
+                var actions = {};
+                var reasons = {};
+                contracts.forEach(function(c) {
+                    actions[c.id] = c.lifecycle_status === 'paused' ? 'activate' : 'terminate';
+                    reasons[c.id] = '';
+                });
+                this.contractInlineActions = actions;
+                this.contractInlineReasons = reasons;
+            },
+
+            isCompletionContractSelected: function(contractId) {
+                var target = String(contractId);
+                return (this.completionSelectedIds || []).some(function(id) {
+                    return String(id) === target;
+                });
+            },
+
+            toggleCompletionContract: function(contractId) {
+                var target = String(contractId);
+                if (this.isCompletionContractSelected(target)) {
+                    this.completionSelectedIds = (this.completionSelectedIds || []).filter(function(id) {
+                        return String(id) !== target;
+                    });
+                } else {
+                    this.completionSelectedIds = (this.completionSelectedIds || []).concat([target]);
+                }
+            },
+
+            get eligibleCompletionContracts() {
+                var contracts = this.selectedSupplierPerformance?.contracts || [];
+                return contracts.filter(function(c) { return !!c.can_request_completion; });
+            },
+
+            toggleAllCompletionContracts: function() {
+                var eligible = this.eligibleCompletionContracts;
+                if (this.completionSelectedIds.length === eligible.length) {
+                    this.completionSelectedIds = [];
+                } else {
+                    this.completionSelectedIds = eligible.map(function(c) { return String(c.id); });
+                }
+            },
+
+            syncSupplierScorePendingCounts: function(supplierId, perfData) {
+                if (!this.supplierScores[supplierId] || !Array.isArray(perfData?.contracts)) return;
+                this.supplierScores[supplierId].pending_completion_count = perfData.contracts.filter(function(c) {
+                    return c.completion_status === 'pending' && c.completion_requested_by !== 'supplier';
+                }).length;
+                this.supplierScores[supplierId].pending_supplier_termination_count = perfData.contracts.filter(function(c) {
+                    return c.completion_status === 'pending' && c.completion_requested_by === 'supplier';
+                }).length;
+            },
+
+            submitContractCompletionRequest: function() {
+                var self = this;
+                if (!self.selectedSupplierPerformance || self.completionSubmitting) return;
+                self.completionError = '';
+
+                if (!self.completionSelectedIds.length) {
+                    self.completionError = 'Pilih minimal satu kontrak bahan baku yang ingin diselesaikan.';
+                    self.confirmingCompletionRequest = false;
+                    return;
+                }
+
+                var trimmedReason = (self.completionReason || '').trim();
+                self.completionSubmitting = true;
+                var supplierId = self.selectedSupplierPerformance.supplier_id;
+                var url = '{{ url("umkm/suppliers") }}/' + supplierId + '/request-completion';
+
+                fetch(url, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json',
+                        'X-CSRF-TOKEN': '{{ csrf_token() }}'
+                    },
+                    body: JSON.stringify({
+                        partnership_ids: self.completionSelectedIds,
+                        reason: trimmedReason
+                    })
+                })
+                .then(function(res) {
+                    return res.json().then(function(json) {
+                        return { ok: res.ok, json: json };
+                    });
+                })
+                .then(function(result) {
+                    self.completionSubmitting = false;
+                    self.confirmingCompletionRequest = false;
+                    if (result.ok && result.json.status === 'success') {
+                        self.selectedSupplierPerformance = result.json.data;
+                        self.completionReason = '';
+                        self.initCompletionSelection(result.json.data);
+                        self.syncSupplierScorePendingCounts(supplierId, result.json.data);
+                        self.notify(result.json.message || 'Pengajuan penyelesaian kontrak berhasil dikirim ke pemasok.');
+                    } else {
+                        var errMsg = result.json?.message || 'Gagal mengirim pengajuan penyelesaian kontrak.';
+                        if (result.json?.errors) {
+                            var firstKey = Object.keys(result.json.errors)[0];
+                            if (firstKey && result.json.errors[firstKey][0]) {
+                                errMsg = result.json.errors[firstKey][0];
+                            }
+                        }
+                        self.completionError = errMsg;
+                    }
+                })
+                .catch(function() {
+                    self.completionSubmitting = false;
+                    self.confirmingCompletionRequest = false;
+                    self.completionError = 'Terjadi kendala jaringan saat mengirim pengajuan.';
+                });
+            },
+
+            approveSupplierTermination: function(partnershipId) {
+                var self = this;
+                if (!self.selectedSupplierPerformance || self.supplierTerminationActionSubmitting) return;
+                self.completionError = '';
+                self.supplierTerminationActionSubmitting = true;
+                var supplierId = self.selectedSupplierPerformance.supplier_id;
+                var url = '{{ url("umkm/suppliers") }}/' + supplierId + '/contracts/' + partnershipId + '/approve-completion';
+
+                fetch(url, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json',
+                        'X-CSRF-TOKEN': '{{ csrf_token() }}'
+                    },
+                    body: JSON.stringify({})
+                })
+                .then(function(res) {
+                    return res.json().then(function(json) {
+                        return { ok: res.ok, json: json };
+                    });
+                })
+                .then(function(result) {
+                    self.supplierTerminationActionSubmitting = false;
+                    self.supplierTerminationRejectingId = null;
+                    self.supplierTerminationRejectReason = '';
+                    if (result.ok && result.json.status === 'success') {
+                        self.selectedSupplierPerformance = result.json.data;
+                        self.initCompletionSelection(result.json.data);
+                        self.syncSupplierScorePendingCounts(supplierId, result.json.data);
+                        self.notify(result.json.message || 'Pemberhentian kontrak berhasil disetujui.');
+                    } else {
+                        self.completionError = result.json?.message || 'Gagal menyetujui pemberhentian kontrak.';
+                    }
+                })
+                .catch(function() {
+                    self.supplierTerminationActionSubmitting = false;
+                    self.completionError = 'Terjadi kendala jaringan saat menyetujui pemberhentian kontrak.';
+                });
+            },
+
+            rejectSupplierTermination: function(partnershipId) {
+                var self = this;
+                if (!self.selectedSupplierPerformance || self.supplierTerminationActionSubmitting) return;
+                var reason = (self.supplierTerminationRejectReason || '').trim();
+                if (reason.length < 3) {
+                    self.completionError = 'Tuliskan alasan penolakan pemberhentian minimal 3 karakter.';
+                    return;
+                }
+                self.completionError = '';
+                self.supplierTerminationActionSubmitting = true;
+                var supplierId = self.selectedSupplierPerformance.supplier_id;
+                var url = '{{ url("umkm/suppliers") }}/' + supplierId + '/contracts/' + partnershipId + '/reject-completion';
+
+                fetch(url, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json',
+                        'X-CSRF-TOKEN': '{{ csrf_token() }}'
+                    },
+                    body: JSON.stringify({ rejection_reason: reason })
+                })
+                .then(function(res) {
+                    return res.json().then(function(json) {
+                        return { ok: res.ok, json: json };
+                    });
+                })
+                .then(function(result) {
+                    self.supplierTerminationActionSubmitting = false;
+                    if (result.ok && result.json.status === 'success') {
+                        self.supplierTerminationRejectingId = null;
+                        self.supplierTerminationRejectReason = '';
+                        self.selectedSupplierPerformance = result.json.data;
+                        self.initCompletionSelection(result.json.data);
+                        self.syncSupplierScorePendingCounts(supplierId, result.json.data);
+                        self.notify(result.json.message || 'Pengajuan pemberhentian kontrak dari pemasok ditolak.');
+                    } else {
+                        var errMsg = result.json?.message || 'Gagal menolak pengajuan pemberhentian kontrak.';
+                        if (result.json?.errors) {
+                            var firstKey = Object.keys(result.json.errors)[0];
+                            if (firstKey && result.json.errors[firstKey][0]) {
+                                errMsg = result.json.errors[firstKey][0];
+                            }
+                        }
+                        self.completionError = errMsg;
+                    }
+                })
+                .catch(function() {
+                    self.supplierTerminationActionSubmitting = false;
+                    self.completionError = 'Terjadi kendala jaringan saat menolak pemberhentian kontrak.';
+                });
+            },
+
+            updateContractLifecycleStatus: function(partnershipId, action, reason, applyAll) {
+                var self = this;
+                if (!self.selectedSupplierPerformance || self.contractStatusActionSubmitting || !partnershipId || !action) return;
+                self.completionError = '';
+                self.contractStatusActionSubmitting = true;
+                var supplierId = self.selectedSupplierPerformance.supplier_id;
+                var url = '{{ url("umkm/suppliers") }}/' + supplierId + '/contracts/' + partnershipId + '/status';
+
+                fetch(url, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json',
+                        'X-CSRF-TOKEN': '{{ csrf_token() }}'
+                    },
+                    body: JSON.stringify({
+                        action: action,
+                        reason: (reason || '').trim(),
+                        apply_to_all_umkm_contracts: !!applyAll
+                    })
+                })
+                .then(function(res) {
+                    return res.json().then(function(json) {
+                        return { ok: res.ok, json: json };
+                    });
+                })
+                .then(function(result) {
+                    self.contractStatusActionSubmitting = false;
+                    if (result.ok && result.json.status === 'success') {
+                        self.selectedSupplierPerformance = result.json.data;
+                        self.initCompletionSelection(result.json.data);
+                        self.syncSupplierScorePendingCounts(supplierId, result.json.data);
+                        self.notify(result.json.message || 'Status kontrak berhasil diperbarui.');
+                    } else {
+                        var errMsg = result.json?.message || 'Gagal memperbarui status kontrak.';
+                        if (result.json?.errors) {
+                            var firstKey = Object.keys(result.json.errors)[0];
+                            if (firstKey && result.json.errors[firstKey][0]) {
+                                errMsg = result.json.errors[firstKey][0];
+                            }
+                        }
+                        self.completionError = errMsg;
+                    }
+                })
+                .catch(function() {
+                    self.contractStatusActionSubmitting = false;
+                    self.completionError = 'Terjadi kendala jaringan saat memperbarui status kontrak.';
                 });
             },
 
@@ -1313,6 +1605,10 @@
             closeSupplierTrackerModal: function() {
                 this.selectedSupplierPerformance = null;
                 this.isLoadingPerformance = false;
+                this.completionSelectedIds = [];
+                this.completionReason = '';
+                this.completionError = '';
+                this.confirmingCompletionRequest = false;
             },
 
             triggerPrint: function(docTitle, contentHtml) {
@@ -1878,6 +2174,11 @@
                                             <template x-if="item.status === 'cancelled' || item.status === 'dibatalkan'">
                                                 <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-[10px] font-semibold">
                                                     <span>Dibatalkan</span>
+                                                </span>
+                                            </template>
+                                            <template x-if="['completed', 'terminated', 'ended', 'berakhir', 'dihentikan'].includes((item.status || '').toLowerCase())">
+                                                <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-300 text-slate-700 text-[10px] font-bold">
+                                                    <span>Kontrak Selesai</span>
                                                 </span>
                                             </template>
                                         </div>
@@ -3304,7 +3605,7 @@
                                     <template x-if="!isPublishedToday(autoOrd)">
                                         <button 
                                             type="button"
-                                            @click="previewAutoOrder = autoOrd"
+                                            @click="openPreviewAutoOrderModal(autoOrd)"
                                             class="bg-orange-50 hover:bg-[#ea580c] hover:text-white text-[#ea580c] border border-orange-200/80 px-3.5 py-1.5 rounded-xl font-semibold text-[11px] transition inline-flex items-center gap-1.5 cursor-pointer">
                                             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
                                                 <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
@@ -3316,7 +3617,7 @@
                                     <template x-if="isPublishedToday(autoOrd)">
                                         <button 
                                             type="button"
-                                            @click="previewAutoOrder = autoOrd"
+                                            @click="openPreviewAutoOrderModal(autoOrd)"
                                             class="bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200/80 px-3.5 py-1.5 rounded-xl font-semibold text-[11px] transition inline-flex items-center gap-1.5 cursor-pointer">
                                             <svg class="w-3.5 h-3.5 text-emerald-600" fill="currentColor" viewBox="0 0 20 20">
                                                 <path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd" />
@@ -5397,10 +5698,24 @@
                                                     <span>{{ $sup?->warehouse_address ?? 'Area Lokal' }}</span>
                                                     <span class="text-slate-300">&bull;</span>
                                                     <span class="font-medium text-slate-700" x-text="supplierScores['{{ $sup?->id }}']?.commodity_name || '{{ $item['commodity_name'] ?? '' }}'"></span>
-                                                    @if(!empty($p))
-                                                        <span class="text-slate-400">({{ number_format((float) ($p->volume_per_delivery ?? 0), 0) }} {{ $p->commodity?->unit ?? 'kg' }})</span>
+                                                    @if(($item['contracts_count'] ?? 1) > 1)
+                                                        <span class="text-slate-400">({{ $item['contracts_count'] }} Bahan Baku)</span>
+                                                    @elseif(!empty($p))
+                                                        <span class="text-slate-400">({{ number_format((float) ($item['volume_per_delivery'] ?? 0), 0) }} {{ $item['unit'] ?? 'kg' }})</span>
                                                     @endif
                                                 </p>
+                                                <template x-if="(supplierScores['{{ $sup?->id }}']?.pending_completion_count || 0) > 0">
+                                                    <span class="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-semibold">
+                                                        <span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
+                                                        <span x-text="supplierScores['{{ $sup?->id }}'].pending_completion_count + ' Kontrak Diajukan Selesai'"></span>
+                                                    </span>
+                                                </template>
+                                                <template x-if="(supplierScores['{{ $sup?->id }}']?.pending_supplier_termination_count || 0) > 0">
+                                                    <span class="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 text-[10px] font-semibold">
+                                                        <span class="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-pulse"></span>
+                                                        <span x-text="supplierScores['{{ $sup?->id }}'].pending_supplier_termination_count + ' Pengajuan Berhenti dari Pemasok'"></span>
+                                                    </span>
+                                                </template>
                                             </div>
                                         </div>
                                     </td>
@@ -5605,6 +5920,9 @@
                             <button type="button" @click="formVolume = 500" class="px-2.5 py-2 rounded-lg bg-white border border-slate-200/90 text-slate-700 font-semibold hover:border-[#ea580c] hover:text-[#ea580c] transition text-[11px] cursor-pointer">500</button>
                         </div>
                     </div>
+                    <p x-cloak x-show="formVolume === '' || formVolume === null || parseFloat(formVolume) <= 0 || isNaN(parseFloat(formVolume))" class="text-[11px] font-semibold text-rose-600">
+                        Volume pesanan harus lebih besar dari 0.
+                    </p>
                     <p x-cloak x-show="isVolumeExceedingStock()" class="text-[11px] font-semibold text-rose-600">
                         Volume per pengiriman melebihi kapasitas stok tersedia (<span x-text="selectedCommodity?.stock_capacity + ' ' + (selectedCommodity?.unit ?? 'kg')"></span>).
                     </p>
@@ -5918,6 +6236,9 @@
                                class="w-full pl-3.5 pr-14 py-2.5 rounded-xl bg-white text-slate-900 font-bold tabular-nums border border-slate-200/90 focus:outline-none focus:ring-2 focus:ring-orange-500/15 focus:border-[#ea580c] transition" />
                         <span class="absolute right-3.5 top-2.5 text-slate-400 font-bold uppercase text-xs" x-text="editForm.unit"></span>
                     </div>
+                    <p x-cloak x-show="editForm.volume_per_delivery === '' || editForm.volume_per_delivery === null || parseFloat(editForm.volume_per_delivery) <= 0 || isNaN(parseFloat(editForm.volume_per_delivery))" class="text-[11px] font-semibold text-rose-600">
+                        Volume per pengiriman harus lebih besar dari 0.
+                    </p>
                 </div>
 
                 <!-- 2. Hari Pengiriman Terjadwal -->
@@ -6164,6 +6485,22 @@
                         <span class="text-slate-500 font-medium">Volume Terikat Kontrak</span>
                         <span class="font-bold text-slate-900" x-text="(previewAutoOrder?.qty ?? 0) + ' ' + (previewAutoOrder?.unit ?? 'kg')"></span>
                     </div>
+                    <template x-if="!isPublishedToday(previewAutoOrder)">
+                        <div class="flex justify-between items-center gap-3 text-slate-800 pt-1">
+                            <span class="text-slate-600 font-semibold">Jumlah Pesanan Diterbitkan</span>
+                            <div class="flex items-center gap-1.5">
+                                <input type="number"
+                                       x-model.number="previewOrderQty"
+                                       min="0.1"
+                                       step="any"
+                                       class="w-24 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-right font-bold text-slate-900 focus:outline-none focus:border-[#ea580c]">
+                                <span class="text-slate-500 font-semibold" x-text="previewAutoOrder?.unit ?? 'kg'"></span>
+                            </div>
+                        </div>
+                    </template>
+                    <p x-cloak x-show="!isPublishedToday(previewAutoOrder) && !(parseFloat(previewOrderQty) > 0)" class="text-[11px] font-semibold text-rose-600 text-right">
+                        Jumlah pesanan harus lebih besar dari 0.
+                    </p>
                     <div class="flex justify-between items-center text-slate-800">
                         <span class="text-slate-500 font-medium">Harga Satuan Grosir</span>
                         <span class="font-semibold text-slate-900" x-text="'Rp ' + (previewAutoOrder?.pricePerUnit ? previewAutoOrder.pricePerUnit.toLocaleString('id-ID') : 0) + ' / ' + (previewAutoOrder?.unit ?? 'kg')"></span>
@@ -6188,8 +6525,9 @@
 
                 <div class="p-4 bg-orange-50/75 rounded-xl flex justify-between items-center border border-orange-200/80">
                     <div>
-                        <span class="text-[10px] uppercase text-[#ea580c] block font-bold tracking-wider">Total Tagihan Rutin</span>
-                        <span class="text-xl font-bold text-slate-900" x-text="'Rp ' + (previewAutoOrder?.total ? previewAutoOrder.total.toLocaleString('id-ID') : 0)"></span>
+                        <span class="text-[10px] uppercase text-[#ea580c] block font-bold tracking-wider">Total Tagihan Pesanan</span>
+                        <span class="text-xl font-bold text-slate-900"
+                              x-text="'Rp ' + Math.round(((parseFloat(previewOrderQty) > 0 ? parseFloat(previewOrderQty) : 0) * (previewAutoOrder?.pricePerUnit || 0))).toLocaleString('id-ID')"></span>
                     </div>
                     <span class="bg-white border border-orange-200/80 text-[#ea580c] font-semibold text-[11px] px-3 py-1 rounded-lg">
                         Tagihan Otomatis
@@ -6208,9 +6546,11 @@
                     <form action="{{ route('umkm.pemesanan.terbitkan') }}" method="POST" class="w-1/2">
                         @csrf
                         <input type="hidden" name="schedule_id" :value="previewAutoOrder?.scheduleId">
+                        <input type="hidden" name="quantity" :value="previewOrderQty">
                         <button 
-                            type="submit" 
-                            class="w-full bg-[#ea580c] hover:bg-[#c2410c] text-white py-2.5 px-3 rounded-xl font-semibold text-xs transition shadow-xs cursor-pointer flex items-center justify-center gap-1.5">
+                            type="submit"
+                            :disabled="!(parseFloat(previewOrderQty) > 0)"
+                            class="w-full bg-[#ea580c] hover:bg-[#c2410c] disabled:opacity-50 disabled:cursor-not-allowed text-white py-2.5 px-3 rounded-xl font-semibold text-xs transition shadow-xs cursor-pointer flex items-center justify-center gap-1.5">
                             <span>Terbitkan Pesanan Sekarang</span>
                             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M14 5l7 7m0 0l-7 7m7-7H3"/></svg>
                         </button>
@@ -6467,6 +6807,225 @@
                             </div>
                         </div>
                     </div>
+
+                    <!-- Kelola & Penyelesaian Kontrak -->
+                    <template x-if="selectedSupplierPerformance?.contracts && selectedSupplierPerformance.contracts.length > 0">
+                        <div class="bg-white rounded-xl border border-slate-200/90 p-4 space-y-3.5 text-xs">
+                            <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+                                <div>
+                                    <span class="text-[10px] font-bold text-[#ea580c] uppercase tracking-wider block">Kelola &amp; Penyelesaian Kontrak Kemitraan</span>
+                                    <p class="text-[11px] text-slate-500 mt-0.5">Kelola status kontrak (jeda, aktifkan kembali, atau ajukan selesai) untuk ditinjau &amp; disetujui oleh pemasok.</p>
+                                </div>
+                                <template x-if="eligibleCompletionContracts.length > 1">
+                                    <button type="button"
+                                            @click="toggleAllCompletionContracts()"
+                                            class="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 transition cursor-pointer">
+                                        <span x-text="completionSelectedIds.length === eligibleCompletionContracts.length ? 'Batal Pilih Semua' : 'Pilih Semua Kontrak'"></span>
+                                    </button>
+                                </template>
+                            </div>
+
+                            <!-- Daftar Kontrak Bahan Baku dengan Pemasok Ini -->
+                            <div class="space-y-2.5 max-h-72 overflow-y-auto pr-0.5">
+                                <template x-for="contract in selectedSupplierPerformance.contracts" :key="contract.id">
+                                    <div class="rounded-xl border p-3 transition"
+                                         :class="contract.completion_status === 'pending' && contract.completion_requested_by === 'supplier'
+                                            ? 'bg-indigo-50/60 border-indigo-200/90'
+                                            : (contract.completion_status === 'pending'
+                                                ? 'bg-amber-50/50 border-amber-200/80'
+                                                : (contract.is_terminated
+                                                    ? 'bg-slate-50 border-slate-200/70'
+                                                    : (isCompletionContractSelected(contract.id) ? 'bg-orange-50/40 border-orange-300' : 'bg-white border-slate-200/80')))">
+                                        <div class="flex items-start justify-between gap-2.5">
+                                            <label class="flex items-start gap-2.5 flex-1 min-w-0" :class="contract.can_request_completion ? 'cursor-pointer' : ''">
+                                                <template x-if="contract.can_request_completion">
+                                                    <input type="checkbox"
+                                                           :checked="isCompletionContractSelected(contract.id)"
+                                                           @change="toggleCompletionContract(contract.id)"
+                                                           class="mt-0.5 w-4 h-4 rounded border-slate-300 text-[#ea580c] focus:ring-[#ea580c] cursor-pointer shrink-0">
+                                                </template>
+                                                <div class="min-w-0 flex-1 space-y-0.5">
+                                                    <div class="flex items-center gap-1.5 flex-wrap">
+                                                        <span class="font-bold text-slate-900" x-text="contract.commodity_name"></span>
+                                                        <span class="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600" x-text="contract.contract_code"></span>
+                                                    </div>
+                                                    <p class="text-[11px] text-slate-500 tabular-nums" x-text="'Volume rutin: ' + contract.volume_per_delivery + ' ' + contract.unit + ' / kirim'"></p>
+                                                </div>
+                                            </label>
+
+                                            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0"
+                                                  :class="contract.is_terminated
+                                                    ? 'bg-slate-100 text-slate-700 border-slate-200'
+                                                    : (contract.completion_status === 'pending' && contract.completion_requested_by === 'supplier'
+                                                        ? 'bg-indigo-100 text-indigo-800 border-indigo-200'
+                                                        : (contract.completion_status === 'pending'
+                                                            ? 'bg-amber-100 text-amber-800 border-amber-200'
+                                                            : 'bg-emerald-50 text-emerald-700 border-emerald-200'))"
+                                                  x-text="contract.status_label"></span>
+                                        </div>
+
+                                        <!-- Info & Aksi jika Pemasok Mengajukan Pemberhentian Kontrak -->
+                                        <template x-if="contract.completion_status === 'pending' && contract.completion_requested_by === 'supplier'">
+                                            <div class="mt-2.5 pt-2.5 border-t border-indigo-200/80 text-[11px] text-indigo-950 space-y-2">
+                                                <div>
+                                                    <div class="font-bold text-indigo-900">
+                                                        Pemasok Mengajukan Pemberhentian Kontrak
+                                                        <span class="font-normal text-indigo-700" x-text="contract.completion_requested_at_formatted ? '(' + contract.completion_requested_at_formatted + ')' : ''"></span>
+                                                    </div>
+                                                    <p class="text-indigo-900/85 italic mt-0.5" x-text="'Alasan pemasok: ' + (contract.completion_reason || '-')"></p>
+                                                </div>
+
+                                                <template x-if="contract.can_respond_supplier_termination">
+                                                    <div class="space-y-2">
+                                                        <div class="flex flex-wrap items-center justify-end gap-2">
+                                                            <button type="button"
+                                                                    @click="supplierTerminationRejectingId = (supplierTerminationRejectingId === contract.id ? null : contract.id); supplierTerminationRejectReason = ''"
+                                                                    :disabled="supplierTerminationActionSubmitting"
+                                                                    class="px-3 py-1.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 font-semibold transition cursor-pointer disabled:opacity-60">
+                                                                Tolak Pemberhentian
+                                                            </button>
+                                                            <button type="button"
+                                                                    @click="approveSupplierTermination(contract.id)"
+                                                                    :disabled="supplierTerminationActionSubmitting"
+                                                                    class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition cursor-pointer disabled:opacity-60">
+                                                                <span x-text="supplierTerminationActionSubmitting ? 'Memproses...' : 'Setujui Berhentikan Kontrak'"></span>
+                                                            </button>
+                                                        </div>
+
+                                                        <div x-cloak x-show="supplierTerminationRejectingId === contract.id" class="pt-2 border-t border-indigo-200/70 space-y-2">
+                                                            <textarea x-model="supplierTerminationRejectReason"
+                                                                      rows="2"
+                                                                      placeholder="Tuliskan alasan penolakan pemberhentian kontrak (minimal 3 karakter)..."
+                                                                      class="w-full px-3 py-2 rounded-lg bg-white border border-indigo-200 text-xs text-slate-900 focus:outline-none focus:border-rose-500"></textarea>
+                                                            <div class="flex justify-end gap-2">
+                                                                <button type="button"
+                                                                        @click="supplierTerminationRejectingId = null; supplierTerminationRejectReason = ''"
+                                                                        class="px-3 py-1 rounded-lg border border-slate-200 bg-white text-slate-600 font-semibold cursor-pointer">
+                                                                    Batal
+                                                                </button>
+                                                                <button type="button"
+                                                                        @click="rejectSupplierTermination(contract.id)"
+                                                                        :disabled="supplierTerminationActionSubmitting"
+                                                                        class="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer disabled:opacity-60">
+                                                                    Kirim Penolakan
+                                                                </button>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                </template>
+                                            </div>
+                                        </template>
+
+                                        <!-- Info jika sedang menunggu persetujuan pemasok (Pengajuan dari UMKM) -->
+                                        <template x-if="contract.completion_status === 'pending' && contract.completion_requested_by !== 'supplier'">
+                                            <div class="mt-2 pt-2 border-t border-amber-200/70 text-[11px] text-amber-900 space-y-0.5">
+                                                <div class="font-semibold">Menunggu Persetujuan Pemasok <span class="font-normal text-amber-700" x-text="contract.completion_requested_at_formatted ? '(' + contract.completion_requested_at_formatted + ')' : ''"></span></div>
+                                                <p class="text-amber-800/90 italic" x-text="'Alasan: ' + (contract.completion_reason || '-')"></p>
+                                            </div>
+                                        </template>
+
+                                        <!-- Info jika pengajuan sebelumnya ditolak -->
+                                        <template x-if="contract.completion_status === 'rejected'">
+                                            <div class="mt-2 pt-2 border-t border-rose-200/70 bg-rose-50/70 rounded-lg p-2 text-[11px] text-rose-800 space-y-0.5">
+                                                <div class="font-bold">Pengajuan Penyelesaian / Pemberhentian Sebelumnya Ditolak</div>
+                                                <p x-text="'Alasan penolakan: ' + (contract.completion_rejection_reason || '-')"></p>
+                                            </div>
+                                        </template>
+
+                                        <!-- Kontrol Status Langsung Per Bahan Baku (seperti Pemasok) -->
+                                        <template x-if="contract.completion_status !== 'pending' && !contract.is_terminated">
+                                            <div class="mt-2.5 pt-2.5 border-t border-slate-200/70 space-y-2">
+                                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                                    <input type="text"
+                                                           x-model="contractInlineReasons[contract.id]"
+                                                           placeholder="Alasan penyelesaian kontrak (opsional)"
+                                                           class="flex-1 min-w-[180px] text-[11px] bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-none focus:border-[#ea580c]">
+                                                    <div class="flex flex-wrap items-center gap-1.5">
+                                                        <template x-if="contract.lifecycle_status === 'active'">
+                                                            <button type="button"
+                                                                    @click="updateContractLifecycleStatus(contract.id, 'pause', '', false)"
+                                                                    :disabled="contractStatusActionSubmitting"
+                                                                    class="px-3 py-1.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold text-[11px] transition cursor-pointer disabled:opacity-60">
+                                                                Jeda Sementara
+                                                            </button>
+                                                        </template>
+                                                        <template x-if="contract.lifecycle_status === 'paused'">
+                                                            <button type="button"
+                                                                    @click="updateContractLifecycleStatus(contract.id, 'activate', '', false)"
+                                                                    :disabled="contractStatusActionSubmitting"
+                                                                    class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] transition cursor-pointer disabled:opacity-60">
+                                                                Aktifkan Kembali
+                                                            </button>
+                                                        </template>
+                                                        <button type="button"
+                                                                @click="updateContractLifecycleStatus(contract.id, 'terminate', contractInlineReasons[contract.id], false)"
+                                                                :disabled="contractStatusActionSubmitting"
+                                                                class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold text-[11px] transition cursor-pointer disabled:opacity-60">
+                                                            Selesaikan Kontrak
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </template>
+
+                                        <template x-if="contract.is_terminated">
+                                            <div class="mt-2.5 pt-2.5 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-2">
+                                                <span class="text-[11px] text-slate-500">Kontrak bahan baku ini berstatus selesai / dihentikan.</span>
+                                                <button type="button"
+                                                        @click="updateContractLifecycleStatus(contract.id, 'activate', '', false)"
+                                                        :disabled="contractStatusActionSubmitting"
+                                                        class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] transition cursor-pointer shadow-2xs disabled:opacity-60">
+                                                    <span x-text="contractStatusActionSubmitting ? 'Mengaktifkan...' : 'Aktifkan Kembali Kontrak'"></span>
+                                                </button>
+                                            </div>
+                                        </template>
+                                    </div>
+                                </template>
+                            </div>
+
+                            <p x-cloak x-show="completionError" x-text="completionError" class="text-[11px] font-semibold text-rose-600"></p>
+
+                            <!-- Form Pengajuan Selesaikan Banyak Kontrak Sekaligus -->
+                            <template x-if="eligibleCompletionContracts.length > 0">
+                                <div class="pt-2 border-t border-slate-100 space-y-2.5">
+                                    <div>
+                                        <label class="block text-[11px] font-semibold text-slate-700 mb-1">
+                                            Alasan / Catatan Penyelesaian Kontrak <span class="text-slate-400 font-normal">(Opsional)</span>
+                                        </label>
+                                        <textarea x-model="completionReason"
+                                                  rows="2"
+                                                  placeholder="Contoh: Periode kontrak pasokan telah terpenuhi / kebutuhan menu dapur berubah."
+                                                  class="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#ea580c]/20 focus:border-[#ea580c] transition"></textarea>
+                                    </div>
+
+                                    <div class="flex flex-wrap items-center justify-between gap-2">
+                                        <span class="text-[11px] text-slate-500 tabular-nums" x-text="completionSelectedIds.length + ' kontrak dipilih'"></span>
+
+                                        <button type="button"
+                                                @click="submitContractCompletionRequest()"
+                                                :disabled="completionSubmitting"
+                                                class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold transition shadow-xs cursor-pointer inline-flex items-center gap-1.5">
+                                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                                            <span x-text="completionSubmitting ? 'Mengirim Pengajuan...' : 'Ajukan Selesaikan Kontrak Terpilih'"></span>
+                                        </button>
+                                    </div>
+                                </div>
+                            </template>
+
+                            <!-- Tombol Aktifkan Semua Kontrak Jika Semua Berstatus Selesai/Dihentikan -->
+                            <template x-if="eligibleCompletionContracts.length === 0 && (selectedSupplierPerformance?.contracts || []).filter(c => c.is_terminated).length > 1">
+                                <div class="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                                    <span class="text-[11px] text-slate-500">Semua kontrak dengan pemasok ini sedang berstatus selesai / dihentikan.</span>
+                                    <button type="button"
+                                            @click="updateContractLifecycleStatus(selectedSupplierPerformance.contracts[0].id, 'activate', '', true)"
+                                            :disabled="contractStatusActionSubmitting"
+                                            class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold transition shadow-xs cursor-pointer">
+                                        <span x-text="contractStatusActionSubmitting ? 'Mengaktifkan...' : 'Aktifkan Kembali Semua Kontrak'"></span>
+                                    </button>
+                                </div>
+                            </template>
+                        </div>
+                    </template>
 
                     <!-- Modal Actions -->
                     <div class="flex items-center justify-between gap-2 pt-2">

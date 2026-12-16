@@ -31,14 +31,15 @@ class PengirimanController extends Controller
             ->latest();
 
         if ($search) {
-            $query->where(function ($q) use ($search) {
-                $q->where('id', 'like', "%{$search}%")
-                    ->orWhereHas('partnership.umkm', function ($uq) use ($search) {
-                        $uq->where('restaurant_name', 'ilike', "%{$search}%")
-                            ->orWhere('owner_name', 'ilike', "%{$search}%");
+            $likeOp = DB::connection()->getDriverName() === 'pgsql' ? 'ilike' : 'like';
+            $query->where(function ($q) use ($search, $likeOp) {
+                $q->where('id', $likeOp, "%{$search}%")
+                    ->orWhereHas('partnership.umkm', function ($uq) use ($search, $likeOp) {
+                        $uq->where('business_name', $likeOp, "%{$search}%")
+                            ->orWhere('owner_name', $likeOp, "%{$search}%");
                     })
-                    ->orWhereHas('items.supplierProduct.commodity', function ($cq) use ($search) {
-                        $cq->where('name', 'ilike', "%{$search}%");
+                    ->orWhereHas('items.supplierProduct.commodity', function ($cq) use ($search, $likeOp) {
+                        $cq->where('name', $likeOp, "%{$search}%");
                     });
             });
         }
@@ -114,6 +115,9 @@ class PengirimanController extends Controller
         $order->load(['items.supplierProduct', 'shipmentConfirmations']);
 
         $totalOrdered = $order->items->sum('quantity');
+        if ($totalOrdered <= 0) {
+            return redirect()->back()->with('error', 'Jumlah pesanan tidak valid (harus lebih besar dari 0).');
+        }
 
         $request->validate([
             'qty_to_ship' => ['required', 'numeric', 'min:0', 'max:'.$totalOrdered],
@@ -131,6 +135,7 @@ class PengirimanController extends Controller
 
         if ($backorderAction === 'create_backorder') {
             $request->validate([
+                'qty_to_ship' => ['required', 'numeric', 'gt:0', 'lt:'.$totalOrdered],
                 'backorder_estimated_delivery_date' => ['required', 'date', 'after_or_equal:today'],
                 'backorder_notes' => ['required', 'string', 'max:500'],
             ]);

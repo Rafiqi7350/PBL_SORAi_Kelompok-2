@@ -124,9 +124,10 @@ class KatalogController extends Controller
 
         $partnershipIds = $allPartnerships->pluck('id');
 
-        // Eliminasi N+1: Ambil semua order hari ini sekaligus dalam 1 query
+        // Eliminasi N+1: Ambil semua order aktif hari ini sekaligus dalam 1 query
         $publishedPartnershipIdsToday = ($allPartnerships->isNotEmpty())
             ? Order::whereIn('partnership_id', $partnershipIds)
+                ->where('order_status', '!=', Order::STATUS_CANCELLED)
                 ->whereDate('created_at', now()->toDateString())
                 ->pluck('partnership_id')
                 ->flip()
@@ -313,7 +314,7 @@ class KatalogController extends Controller
 
         // Eliminasi query redundan: ekstrak langsung dari memory $allPartnerships
         $appliedProductIds = $allPartnerships
-            ->reject(fn ($p) => in_array(strtolower((string) $p->status), ['rejected', 'ditolak', 'cancelled', 'dibatalkan']))
+            ->reject(fn ($p) => in_array(strtolower((string) $p->status), ['rejected', 'ditolak', 'cancelled', 'dibatalkan', 'terminated', 'ended', 'completed', 'berakhir', 'dihentikan', 'selesai']))
             ->flatMap(fn ($p) => $p->deliverySchedules->pluck('supplier_product_id'))
             ->filter()
             ->unique()
@@ -339,7 +340,7 @@ class KatalogController extends Controller
                     'supplier_name' => $p->supplier?->company_name ?? 'Pemasok Mitra',
                     'supplier_product_id' => $schedule?->supplier_product_id,
                     'commodity_name' => $commodity?->name ?? 'Komoditas Pasokan',
-                    'commodity_image' => $commodity?->image_url ?? $product?->image_url,
+                    'commodity_image' => $product?->display_image_url ?? ($commodity?->photo ? route('media.public', ['path' => ltrim($commodity->photo, '/')], false) : null),
                     'price' => (float) ($product?->price ?? 0),
                     'status' => $p->status,
                     'rejection_reason' => $p->rejection_reason,
@@ -426,6 +427,8 @@ class KatalogController extends Controller
         ])
             ->whereIn('partnership_id', $partnershipIds)
             ->whereIn('order_status', [
+                Order::STATUS_PENDING,
+                Order::STATUS_CONFIRMED,
                 'MENUNGGU_KONFIRMASI_BARANG',
                 'DIKIRIM',
                 'shipped',
@@ -668,21 +671,38 @@ class KatalogController extends Controller
                 ->values()
             : collect();
 
-        // Ambil data performa mitra pemasok untuk Tab Monitoring & Evaluasi Kemitraan (Hanya kemitraan aktif)
+        // Ambil data performa mitra pemasok untuk Tab Monitoring & Evaluasi Kemitraan (dikelompokkan per pemasok)
         $contractedSuppliersPerformance = $allPartnerships
-            ->filter(fn ($p) => in_array(strtolower((string) $p->status), ['active', 'approved', 'disetujui']))
-            ->map(function ($p) {
-                $sup = $p->supplier;
-                $score = $p->latestSupplierPerformanceScore ?? $sup?->latestPerformanceScore;
+            ->filter(fn ($p) => in_array(strtolower((string) $p->status), ['active', 'approved', 'accepted', 'disetujui', 'paused', 'suspended', 'ditangguhkan']))
+            ->groupBy('supplier_id')
+            ->map(function ($partnershipsForSupplier) {
+                $p = $partnershipsForSupplier->first();
+                $sup = $p?->supplier;
+                $score = $p?->latestSupplierPerformanceScore ?? $sup?->latestPerformanceScore;
+                $commodityNames = $partnershipsForSupplier
+                    ->flatMap(fn ($item) => $item->deliverySchedules->map(fn ($s) => $s->supplierProduct?->commodity?->name))
+                    ->filter()
+                    ->unique()
+                    ->values()
+                    ->all();
+                $pendingCompletionCount = $partnershipsForSupplier
+                    ->filter(fn ($item) => $item->isCompletionRequestedBy(Partnership::COMPLETION_BY_UMKM))
+                    ->count();
+                $pendingSupplierTerminationCount = $partnershipsForSupplier
+                    ->filter(fn ($item) => $item->isCompletionRequestedBy(Partnership::COMPLETION_BY_SUPPLIER))
+                    ->count();
 
                 return [
                     'partnership' => $p,
                     'supplier' => $sup,
                     'score' => $score,
-                    'commodity_name' => $p->deliverySchedules->first()?->supplierProduct?->commodity?->name ?? 'Komoditas Pasokan',
-                    'volume_per_delivery' => $p->deliverySchedules->sum('volume_per_delivery'),
-                    'unit' => $p->deliverySchedules->first()?->unit ?? 'kg',
-                    'status' => $p->status,
+                    'commodity_name' => ! empty($commodityNames) ? implode(', ', $commodityNames) : 'Komoditas Pasokan',
+                    'volume_per_delivery' => $partnershipsForSupplier->sum(fn ($item) => $item->deliverySchedules->sum('volume_per_delivery')),
+                    'unit' => $p?->deliverySchedules->first()?->unit ?? 'kg',
+                    'status' => $p?->status,
+                    'contracts_count' => $partnershipsForSupplier->count(),
+                    'pending_completion_count' => $pendingCompletionCount,
+                    'pending_supplier_termination_count' => $pendingSupplierTerminationCount,
                 ];
             })
             ->values();
@@ -865,9 +885,9 @@ class KatalogController extends Controller
         $request->validate([
             'supplier_id' => 'required|exists:supplier_profiles,id',
             'supplier_product_id' => 'required|exists:supplier_products,id',
-            'volume' => 'nullable|numeric|min:0.1',
-            'volume_per_delivery' => 'nullable|numeric|min:0.1',
-            'total_contract_volume' => 'nullable|numeric|min:0.1',
+            'volume' => 'nullable|numeric|gt:0',
+            'volume_per_delivery' => 'nullable|numeric|gt:0',
+            'total_contract_volume' => 'nullable|numeric|gt:0',
             'unit' => 'required|string',
             'frekuensi' => 'nullable|string',
             'frequency_type' => 'nullable|string',
@@ -878,15 +898,26 @@ class KatalogController extends Controller
             'submission_details' => 'nullable|string',
             'terms' => 'nullable|array',
             'terms.*' => 'nullable|string',
+        ], [
+            'volume.gt' => 'Jumlah pesanan harus lebih besar dari 0.',
+            'volume_per_delivery.gt' => 'Volume pengiriman harus lebih besar dari 0.',
         ]);
 
         $product = SupplierProduct::find($request->input('supplier_product_id'));
-        if (! $product || ! in_array($product->stock_status, ['Tersedia', 'Stok Terbatas'])) {
+        if (! $product || ! in_array($product->stock_status, ['Tersedia', 'Stok Terbatas', 'Pre-Order'])) {
             return redirect()->back()->with('error', 'Mohon maaf, komoditas ini sedang tidak tersedia (stok habis).');
         }
 
         $requestedVolume = (float) ($request->input('volume_per_delivery') ?? $request->input('volume') ?? 0);
-        if ($product->stock_capacity !== null && (float) $product->stock_capacity > 0 && $requestedVolume > (float) $product->stock_capacity) {
+        if ($requestedVolume <= 0) {
+            return redirect()->back()
+                ->withInput()
+                ->withErrors(['volume_per_delivery' => 'Jumlah pesanan per pengiriman harus lebih besar dari 0.'])
+                ->with('error', 'Jumlah pesanan per pengiriman harus lebih besar dari 0.');
+        }
+
+        $availableStock = $product->parseNumericStockCapacity();
+        if ($availableStock !== null && $availableStock > 0 && $requestedVolume > $availableStock) {
             return redirect()->back()->with('error', 'Volume per pengiriman melebihi kapasitas stok pemasok yang tersedia.');
         }
 
@@ -905,12 +936,12 @@ class KatalogController extends Controller
             return redirect()->back()->with('error', 'Anda harus memiliki profil UMKM untuk mengajukan kemitraan.');
         }
 
-        // Validasi: Cek apakah UMKM sudah pernah mengajukan permintaan untuk bahan baku ini (belum ditolak)
+        // Validasi: Cek apakah UMKM sudah pernah mengajukan permintaan untuk bahan baku ini (masih aktif / pending / dijeda)
         $existingPartnership = Partnership::where('umkm_id', $umkm->id)
             ->whereHas('deliverySchedules', function ($query) use ($request) {
                 $query->where('supplier_product_id', $request->input('supplier_product_id'));
             })
-            ->whereNotIn('status', ['rejected', 'ditolak'])
+            ->whereRaw("LOWER(COALESCE(status, '')) NOT IN ('rejected', 'ditolak', 'cancelled', 'dibatalkan', 'terminated', 'ended', 'completed', 'berakhir', 'dihentikan', 'selesai')")
             ->first();
 
         if ($existingPartnership) {
@@ -1001,7 +1032,7 @@ class KatalogController extends Controller
         }
 
         $request->validate([
-            'volume_per_delivery' => 'required|numeric|min:0.1',
+            'volume_per_delivery' => 'required|numeric|gt:0',
             'frequency_type' => 'nullable|string',
             'delivery_days' => 'nullable|array',
             'delivery_time' => 'nullable|string',
