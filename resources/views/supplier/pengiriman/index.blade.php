@@ -62,16 +62,16 @@
             </div>
         </div>
 
-        {{-- 3. Dibatalkan / Refund --}}
+        {{-- 3. Kirim Bertahap & Penyesuaian --}}
         <div class="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 flex items-center justify-between gap-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-slate-300/80 transition">
             <div class="space-y-1 min-w-0">
-                <span class="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Dibatalkan / Refund</span>
+                <span class="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Kirim Bertahap &amp; Penyesuaian</span>
                 <h2 class="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight tabular-nums">{{ $countBackorder }}</h2>
                 <span class="text-[11px] text-rose-600 font-semibold inline-flex items-center gap-1">
                     <svg class="w-3.5 h-3.5 text-rose-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/>
                     </svg>
-                    <span>Penyesuaian &amp; Pembatalan</span>
+                    <span>Kirim Sebagian &amp; Penyesuaian</span>
                 </span>
             </div>
             <div class="w-12 h-12 rounded-xl bg-rose-50 border border-rose-100 flex items-center justify-center text-rose-600 shrink-0">
@@ -119,7 +119,7 @@
 
             <a href="{{ route('supplier.pengiriman.index', ['tab' => 'backorder']) }}"
                class="rounded-full px-4 py-2 text-xs transition inline-flex items-center gap-1.5 font-semibold tabular-nums {{ $tab === 'backorder' ? 'bg-[#ea580c] text-white shadow-2xs' : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50' }}">
-                <span>Dibatalkan ({{ $countBackorder }})</span>
+                <span>Kirim Bertahap ({{ $countBackorder }})</span>
             </a>
         </div>
 
@@ -245,7 +245,7 @@
                                     @elseif($order->order_status === 'backorder_pending')
                                         <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200/80">
                                             <span class="w-1.5 h-1.5 rounded-full bg-indigo-500"></span>
-                                            Backorder
+                                            Kirim Susulan
                                         </span>
                                     @elseif(in_array($order->order_status, ['completed', 'completed_partial', 'BARANG_DITERIMA']))
                                         <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200/80">
@@ -437,7 +437,7 @@
 
                         <template x-if="activeDetail.remainingQty > 0">
                             <div class="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs flex justify-between items-center text-amber-900 tabular-nums">
-                                <span class="font-medium">Sisa Pasokan Belum Dikirim (Backorder)</span>
+                                <span class="font-medium">Sisa Barang Belum Dikirim (Susulan)</span>
                                 <strong class="text-amber-800" x-text="activeDetail.remainingQty + ' ' + activeDetail.unit"></strong>
                             </div>
                         </template>
@@ -469,7 +469,7 @@
                                                 <span class="font-bold text-[#ea580c] text-xs tabular-nums" x-text="'Kloter ' + ship.batch"></span>
                                                 <span class="text-[10px] font-bold px-2.5 py-0.5 rounded-full"
                                                       :class="ship.batch === 2 ? 'bg-amber-100 text-amber-800' : 'bg-orange-100 text-[#c2410c]'"
-                                                      x-text="ship.batch === 2 ? 'Batch 2 (Backorder)' : 'Batch 1'"></span>
+                                                      x-text="ship.batch === 2 ? 'Kloter 2 (Susulan)' : 'Kloter 1'"></span>
                                             </div>
                                             <span class="text-[11px] text-slate-500 tabular-nums" x-text="'Berangkat: ' + ship.shippedAt + ' WIB'"></span>
                                         </div>
@@ -598,11 +598,11 @@
                             </div>
                             <div class="flex-1 text-xs">
                                 <div class="flex items-center justify-between gap-2">
-                                    <strong class="font-bold text-slate-900 text-sm">Stok Kurang (Create Backorder)</strong>
+                                    <strong class="font-bold text-slate-900 text-sm">Stok Kurang (Kirim Bertahap)</strong>
                                     <span class="bg-orange-100 text-[#c2410c] text-[10px] font-bold px-2.5 py-0.5 rounded-full">Kirim Nanti Sisa</span>
                                 </div>
                                 <p class="text-slate-600 mt-1 leading-relaxed text-[11px]">
-                                    Stok fisik hanya ada sebagian. Kirim yang ada sekarang (Batch 1), dan terbitkan <strong>Backorder</strong> untuk sisa pesanan yang akan dikirim nanti (Batch 2).
+                                    Stok fisik hanya ada sebagian. Kirim yang tersedia sekarang (Kloter 1), dan kirim sisanya menyusul nanti (Kloter 2).
                                 </p>
                             </div>
                         </div>
@@ -615,11 +615,11 @@
                             </div>
                             <div class="flex-1 text-xs">
                                 <div class="flex items-center justify-between gap-2">
-                                    <strong class="font-bold text-slate-900 text-sm">Stok Kosong / Tidak Sanggup (No Backorder)</strong>
-                                    <span class="bg-rose-100 text-rose-800 text-[10px] font-bold px-2.5 py-0.5 rounded-full">Batalkan / Tanpa Sisa</span>
+                                    <strong class="font-bold text-slate-900 text-sm">Stok Kosong / Kirim Sebagian Saja</strong>
+                                    <span class="bg-rose-100 text-rose-800 text-[10px] font-bold px-2.5 py-0.5 rounded-full">Tanpa Kirim Susulan</span>
                                 </div>
                                 <p class="text-slate-600 mt-1 leading-relaxed text-[11px]">
-                                    Stok di gudang benar-benar habis atau tidak bisa restock sisa barang. Pesanan/sisa dibatalkan permanen dan tagihan UMKM disesuaikan.
+                                    Stok di gudang habis atau tidak bisa mengirim sisa barang. Hanya barang yang tersedia yang dikirim (atau pesanan dihentikan jika stok 0) dan tagihan UMKM otomatis disesuaikan.
                                 </p>
                             </div>
                         </div>
@@ -665,11 +665,11 @@
 
                         <div class="bg-white rounded-xl p-3 border border-orange-200/80 space-y-2 tabular-nums">
                             <div class="flex justify-between items-center text-xs">
-                                <span class="text-slate-600">Kirim Sekarang (Batch 1)</span>
+                                <span class="text-slate-600">Kirim Sekarang (Kloter 1)</span>
                                 <strong class="text-[#ea580c] font-bold" x-text="qtyToShip + ' ' + activeOrder.unit"></strong>
                             </div>
                             <div class="flex justify-between items-center text-xs border-t border-slate-100 pt-1.5">
-                                <span class="text-amber-800 font-semibold">Sisa Backorder (Batch 2 Nanti)</span>
+                                <span class="text-amber-800 font-semibold">Sisa Pengiriman Susulan (Kloter 2)</span>
                                 <strong class="text-amber-700 font-bold" x-text="(Math.max(0, activeOrder.orderedQty - qtyToShip)).toFixed(1) + ' ' + activeOrder.unit"></strong>
                             </div>
                         </div>
@@ -688,7 +688,7 @@
 
                             <div class="space-y-1.5">
                                 <label class="block text-xs font-bold text-slate-800">
-                                    Catatan / Alasan Pengajuan Backorder ke UMKM <span class="text-rose-500">*</span>
+                                    Catatan / Alasan Pengiriman Bertahap ke UMKM <span class="text-rose-500">*</span>
                                 </label>
                                 <textarea name="backorder_notes"
                                           rows="2"
@@ -769,19 +769,19 @@
 
                     <template x-if="selectedOption === 'partial'">
                         <button type="submit" class="bg-[#ea580c] hover:bg-[#c2410c] text-white px-5 py-2.5 rounded-xl text-xs font-bold transition shadow-2xs flex items-center gap-2 cursor-pointer">
-                            <span>Ajukan Backorder ke UMKM</span>
+                            <span>Ajukan Kirim Bertahap ke UMKM</span>
                         </button>
                     </template>
 
                     <template x-if="selectedOption === 'no_backorder' && qtyToShip == 0">
                         <button type="submit" class="bg-rose-600 hover:bg-rose-700 text-white px-5 py-2.5 rounded-xl text-xs font-bold transition shadow-2xs flex items-center gap-2 cursor-pointer">
-                            <span>Konfirmasi Stok Kosong &amp; Batalkan Pesanan</span>
+                            <span>Konfirmasi Stok Kosong &amp; Hentikan Pesanan</span>
                         </button>
                     </template>
 
                     <template x-if="selectedOption === 'no_backorder' && qtyToShip > 0">
                         <button type="submit" class="bg-slate-900 hover:bg-slate-800 text-white px-5 py-2.5 rounded-xl text-xs font-bold transition shadow-2xs flex items-center gap-2 cursor-pointer">
-                            <span>Ajukan Pemenuhan Sebagian (Tanpa Backorder)</span>
+                            <span>Ajukan Kirim Sebagian (Tanpa Susulan)</span>
                         </button>
                     </template>
                 </div>
@@ -796,7 +796,7 @@
         <div @click.away="modalKirimBatch1Open = false" class="bg-white max-w-lg w-full rounded-2xl p-6 space-y-5 shadow-2xl border border-slate-200/80">
             <div class="flex justify-between items-start border-b border-slate-100 pb-4">
                 <div>
-                    <span class="text-[10px] font-bold text-emerald-700 uppercase tracking-widest" x-text="activeBatch1.action === 'no_backorder' ? 'PENGIRIMAN PASOKAN (NO BACKORDER)' : 'KLOTER 1: PENGIRIMAN PASOKAN'"></span>
+                    <span class="text-[10px] font-bold text-emerald-700 uppercase tracking-widest" x-text="activeBatch1.action === 'no_backorder' ? 'PENGIRIMAN PASOKAN (SEBAGIAN)' : 'KLOTER 1: PENGIRIMAN PASOKAN'"></span>
                     <h3 class="text-lg font-bold text-slate-900 mt-0.5" x-text="activeBatch1.action === 'no_backorder' ? 'Berangkatkan Barang Pesanan' : 'Berangkatkan Barang Kloter 1'"></h3>
                     <p class="text-xs text-slate-500 mt-0.5 tabular-nums" x-text="'Pesanan #' + activeBatch1.orderCode + ' — ' + activeBatch1.restaurant"></p>
                 </div>
@@ -818,7 +818,7 @@
                         <strong class="text-emerald-700 font-bold" x-text="activeBatch1.qty + ' ' + activeBatch1.unit"></strong>
                     </div>
                     <p class="text-[11px] text-emerald-800 pt-2 border-t border-emerald-200/60"
-                       x-text="activeBatch1.action === 'no_backorder' ? 'Pengajuan pemenuhan sebagian telah disetujui pihak UMKM. Tagihan otomatis terbit saat barang diberangkatkan.' : 'Pengajuan Backorder telah disetujui pihak UMKM. Invoice Batch 1 otomatis terbit saat barang diberangkatkan.'"></p>
+                       x-text="activeBatch1.action === 'no_backorder' ? 'Pengajuan kirim sebagian telah disetujui pihak UMKM. Tagihan otomatis terbit saat barang diberangkatkan.' : 'Pengajuan kirim bertahap telah disetujui pihak UMKM. Tagihan Kloter 1 otomatis terbit saat barang diberangkatkan.'"></p>
                 </div>
 
                 <div class="space-y-1.5">
@@ -848,7 +848,7 @@
         <div @click.away="modalBackorderOpen = false" class="bg-white max-w-lg w-full rounded-2xl p-6 space-y-5 shadow-2xl border border-slate-200/80">
             <div class="flex justify-between items-start border-b border-slate-100 pb-4">
                 <div>
-                    <span class="text-[10px] font-bold text-amber-700 uppercase tracking-widest">KLOTER 2: PEMENUHAN BACKORDER</span>
+                    <span class="text-[10px] font-bold text-amber-700 uppercase tracking-widest">KLOTER 2: PENGIRIMAN SUSULAN</span>
                     <h3 class="text-lg font-bold text-slate-900 mt-0.5">Kirim Sisa Barang ke UMKM</h3>
                     <p class="text-xs text-slate-500 mt-0.5 tabular-nums" x-text="'Pesanan #' + activeBackorder.orderCode + ' — ' + activeBackorder.restaurant"></p>
                 </div>
@@ -884,7 +884,7 @@
                         Batal
                     </button>
                     <button type="submit" class="bg-amber-600 hover:bg-amber-700 text-white px-5 py-2 rounded-xl text-xs font-bold transition shadow-2xs flex items-center gap-2 cursor-pointer">
-                        <span>Kirim Sisa Backorder Sekarang</span>
+                        <span>Kirim Sisa Barang Sekarang</span>
                     </button>
                 </div>
             </form>

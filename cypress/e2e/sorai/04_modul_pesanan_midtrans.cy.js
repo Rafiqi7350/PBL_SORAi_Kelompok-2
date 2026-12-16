@@ -177,8 +177,8 @@ describe('MOD-04: Pemesanan Rutin, Backorder, Pengiriman & Pembayaran Midtrans',
 
                     cy.get('[x-show="modalKirimOpen"]', { timeout: 20000 }).should('be.visible');
                     cy.get('[x-show="modalKirimOpen"]').within(() => {
-                        // Opsi Stok Kurang (Create Backorder)
-                        cy.contains(/Stok Kurang \(Create Backorder\)/i).click();
+                        // Opsi Stok Kurang (Kirim Bertahap)
+                        cy.contains(/Stok Kurang \(Kirim Bertahap\)/i).click();
 
                         // Form menampilkan input kuantitas Batch 1, estimasi tanggal Batch 2, dan catatan
                         cy.get('input[name="qty_to_ship"]').should('exist');
@@ -203,7 +203,7 @@ describe('MOD-04: Pemesanan Rutin, Backorder, Pengiriman & Pembayaran Midtrans',
             cy.wait(1500);
 
             // Memastikan tab monitoring pengiriman pemasok terbuka
-            cy.contains(/Verifikasi Proyek & Pengiriman|Daftar Proyek & Kontrak|Dibatalkan/i, { timeout: 30000 }).should('be.visible');
+            cy.contains(/Verifikasi Proyek & Pengiriman|Daftar Proyek & Kontrak|Kirim Bertahap/i, { timeout: 30000 }).should('be.visible');
 
             cy.get('body').then(($body) => {
                 if ($body.find('form[action*="kirim-backorder"]').length > 0 || $body.find('button:contains("Kirim Sisa")').length > 0) {
@@ -214,7 +214,7 @@ describe('MOD-04: Pemesanan Rutin, Backorder, Pengiriman & Pembayaran Midtrans',
                         return (
                             text.includes('Tidak ada data proyek') ||
                             text.includes('Daftar Proyek & Kontrak') ||
-                            text.includes('Dibatalkan')
+                            text.includes('Kirim Bertahap')
                         );
                     });
                 }

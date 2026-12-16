@@ -310,7 +310,7 @@
                 return ym;
             },
 
-            formVolume: 100,
+            formVolume: 0,
             formFrequency: '2x Seminggu (Senin & Kamis)',
             formDays: ['Senin', 'Kamis'],
             formTime: '05:30',
@@ -337,7 +337,7 @@
 
             openAjukanModal: function(commodity) {
                 this.selectedCommodity = commodity;
-                this.formVolume = 100;
+                this.formVolume = 0;
                 this.formFrequency = '2x Seminggu (Senin & Kamis)';
                 this.formDays = ['Senin', 'Kamis'];
                 this.formTime = '05:30';
@@ -481,6 +481,7 @@
                 }
             },
             showAjukanConfirmModal: false,
+            isSubmittingAjukan: false,
             editingPermintaan: null,
             cancellingPermintaan: null,
             cancellingOrder: null,
@@ -512,9 +513,23 @@
                 terms: [],
                 submission_details: ''
             },
+            isVolumeExceedingStock: function() {
+                if (!this.selectedCommodity || this.selectedCommodity.stock_capacity === null || this.selectedCommodity.stock_capacity === undefined) {
+                    return false;
+                }
+                var maxCap = parseFloat(this.selectedCommodity.stock_capacity);
+                if (isNaN(maxCap) || maxCap <= 0) {
+                    return false;
+                }
+                return (parseFloat(this.formVolume) || 0) > maxCap;
+            },
             openAjukanConfirmModal: function() {
                 if (!this.formVolume || parseFloat(this.formVolume) <= 0) {
-                    alert('Mohon masukkan volume per pengiriman yang valid.');
+                    alert('Mohon masukkan volume per pengiriman yang valid (lebih dari 0).');
+                    return;
+                }
+                if (this.isVolumeExceedingStock()) {
+                    alert('Volume per pengiriman melebihi kapasitas stok tersedia (' + this.selectedCommodity.stock_capacity + ' ' + (this.selectedCommodity.unit || 'kg') + ').');
                     return;
                 }
                 if (!this.formDays || this.formDays.length === 0) {
@@ -524,6 +539,9 @@
                 this.showAjukanConfirmModal = true;
             },
             submitFinalAjukan: function() {
+                if (this.isSubmittingAjukan) return;
+                this.isSubmittingAjukan = true;
+                this.showAjukanConfirmModal = false;
                 if (this.$refs.ajukanForm) {
                     this.$refs.ajukanForm.submit();
                 }
@@ -4892,43 +4910,59 @@
                     $chartPoints = [];
                     $xList = [45, 150, 260, 370, 480, 585, 685];
                     $maxVolumeInChart = 500;
+                    $maxCostInChart = 15000000;
+                    $totalCostAllMonths = 0.0;
+
                     if (!empty($trendsData)) {
                         foreach ($trendsData as $td) {
-                            if ($td['volume'] > $maxVolumeInChart) {
+                            $totalCostAllMonths += (float) ($td['cost'] ?? 0);
+                            if (($td['volume'] ?? 0) > $maxVolumeInChart) {
                                 $maxVolumeInChart = $td['volume'] * 1.25;
+                            }
+                            if (($td['cost'] ?? 0) > $maxCostInChart) {
+                                $maxCostInChart = $td['cost'] * 1.25;
                             }
                         }
                     }
 
                     $hasVolume = ($totalDeliveredAllMonths ?? 0) > 0;
+                    $hasCost = $totalCostAllMonths > 0;
+
                     foreach (($trendsData ?? []) as $i => $td) {
                         $cx = $xList[$i] ?? (45 + $i * 105);
-                        $cy = $hasVolume && $maxVolumeInChart > 0
+                        $cyVol = $hasVolume && $maxVolumeInChart > 0
                             ? (200 - round(($td['volume'] / $maxVolumeInChart) * 170))
+                            : 200;
+                        $cyCost = $hasCost && $maxCostInChart > 0
+                            ? (200 - round(($td['cost'] / $maxCostInChart) * 170))
                             : 200;
                         $chartPoints[] = [
                             'cx' => $cx,
-                            'cy' => $cy,
+                            'cy' => $cyVol,
+                            'cy_cost' => $cyCost,
                             'vol' => $td['volume'],
                             'cost' => $td['cost'],
                             'label' => $td['label'],
-                            'is_active' => ($i === 5 || $i === 6)
+                            'is_active' => str_contains((string) ($td['label'] ?? ''), 'AKTIF') || $i === count($trendsData ?? []) - 1
                         ];
                     }
 
-                    if ($hasVolume && count($chartPoints) > 1) {
-                        $wavePath = "M" . $chartPoints[0]['cx'] . "," . $chartPoints[0]['cy'];
-                        for ($i = 0; $i < count($chartPoints) - 1; $i++) {
-                            $curr = $chartPoints[$i];
-                            $next = $chartPoints[$i+1];
-                            $midX = ($curr['cx'] + $next['cx']) / 2;
-                            $wavePath .= " C" . $midX . "," . $curr['cy'] . " " . $midX . "," . $next['cy'] . " " . $next['cx'] . "," . $next['cy'];
+                    $buildSmoothPath = function (array $points, string $yKey, bool $hasData): array {
+                        if (! $hasData || count($points) <= 1) {
+                            return ['M45,200 L685,200', 'M45,200 L685,200 Z'];
                         }
-                        $areaPath = $wavePath . " L685,200 L45,200 Z";
-                    } else {
-                        $wavePath = "M45,200 L685,200";
-                        $areaPath = "M45,200 L685,200 Z";
-                    }
+                        $line = 'M' . $points[0]['cx'] . ',' . $points[0][$yKey];
+                        for ($i = 0; $i < count($points) - 1; $i++) {
+                            $curr = $points[$i];
+                            $next = $points[$i + 1];
+                            $midX = ($curr['cx'] + $next['cx']) / 2;
+                            $line .= ' C' . $midX . ',' . $curr[$yKey] . ' ' . $midX . ',' . $next[$yKey] . ' ' . $next['cx'] . ',' . $next[$yKey];
+                        }
+                        return [$line, $line . ' L685,200 L45,200 Z'];
+                    };
+
+                    [$wavePath, $areaPath] = $buildSmoothPath($chartPoints, 'cy', $hasVolume);
+                    [$costWavePath, $costAreaPath] = $buildSmoothPath($chartPoints, 'cy_cost', $hasCost);
                 @endphp
                 <div class="relative w-full overflow-hidden pt-2">
                     <svg viewBox="0 0 700 240" class="w-full h-auto overflow-visible">
@@ -4945,50 +4979,48 @@
 
                         <!-- Horizontal Grid Lines & Y-Axis Labels -->
                         <line x1="45" y1="20" x2="685" y2="20" stroke="#f1f5f9" stroke-dasharray="4" stroke-width="1.5" />
-                        <text x="35" y="24" class="text-[10px] fill-slate-400 font-semibold" text-anchor="end" x-text="chartMetric === 'volume' ? '500kg' : '15jt'"></text>
+                        <text x="35" y="24" class="text-[10px] fill-slate-400 font-semibold" text-anchor="end" x-text="chartMetric === 'volume' ? '{{ round($maxVolumeInChart) }}kg' : '{{ round($maxCostInChart / 1000000, 1) }}jt'"></text>
 
                         <line x1="45" y1="65" x2="685" y2="65" stroke="#f1f5f9" stroke-dasharray="4" stroke-width="1.5" />
-                        <text x="35" y="69" class="text-[10px] fill-slate-400 font-semibold" text-anchor="end" x-text="chartMetric === 'volume' ? '400kg' : '12jt'"></text>
+                        <text x="35" y="69" class="text-[10px] fill-slate-400 font-semibold" text-anchor="end" x-text="chartMetric === 'volume' ? '{{ round($maxVolumeInChart * 0.8) }}kg' : '{{ round(($maxCostInChart * 0.8) / 1000000, 1) }}jt'"></text>
 
                         <line x1="45" y1="110" x2="685" y2="110" stroke="#f1f5f9" stroke-dasharray="4" stroke-width="1.5" />
-                        <text x="35" y="114" class="text-[10px] fill-slate-400 font-semibold" text-anchor="end" x-text="chartMetric === 'volume' ? '300kg' : '9jt'"></text>
+                        <text x="35" y="114" class="text-[10px] fill-slate-400 font-semibold" text-anchor="end" x-text="chartMetric === 'volume' ? '{{ round($maxVolumeInChart * 0.6) }}kg' : '{{ round(($maxCostInChart * 0.6) / 1000000, 1) }}jt'"></text>
 
                         <line x1="45" y1="155" x2="685" y2="155" stroke="#f1f5f9" stroke-dasharray="4" stroke-width="1.5" />
-                        <text x="35" y="159" class="text-[10px] fill-slate-400 font-semibold" text-anchor="end" x-text="chartMetric === 'volume' ? '200kg' : '6jt'"></text>
+                        <text x="35" y="159" class="text-[10px] fill-slate-400 font-semibold" text-anchor="end" x-text="chartMetric === 'volume' ? '{{ round($maxVolumeInChart * 0.4) }}kg' : '{{ round(($maxCostInChart * 0.4) / 1000000, 1) }}jt'"></text>
 
                         <line x1="45" y1="200" x2="685" y2="200" stroke="#e2e8f0" stroke-width="1.5" />
                         <text x="35" y="204" class="text-[10px] fill-slate-400 font-semibold" text-anchor="end">0</text>
 
                         <!-- Area Fill Under Path -->
-                        <path d="{{ $areaPath }}" fill="url(#umkmWaveGrad)" />
+                        <path :d="chartMetric === 'volume' ? @js($areaPath) : @js($costAreaPath)" fill="url(#umkmWaveGrad)" />
 
                         <!-- Smooth Wave Line Path -->
-                        <path d="{{ $wavePath }}" fill="none" stroke="url(#umkmLineGrad)" stroke-width="3" stroke-linecap="round" />
+                        <path :d="chartMetric === 'volume' ? @js($wavePath) : @js($costWavePath)" fill="none" stroke="url(#umkmLineGrad)" stroke-width="3" stroke-linecap="round" />
 
                         <!-- Data Points (Circles) -->
                         @foreach($chartPoints as $pt)
                             <g class="cursor-pointer group">
-                                <circle cx="{{ $pt['cx'] }}" cy="{{ $pt['cy'] }}" r="{{ $pt['is_active'] && $hasVolume ? '5' : '4' }}"
-                                        fill="{{ $pt['is_active'] && $hasVolume ? '#ea580c' : '#ffffff' }}"
-                                        stroke="{{ $pt['is_active'] && $hasVolume ? '#ffffff' : '#ea580c' }}"
+                                <circle cx="{{ $pt['cx'] }}"
+                                        :cy="chartMetric === 'volume' ? {{ $pt['cy'] }} : {{ $pt['cy_cost'] }}"
+                                        r="{{ $pt['is_active'] && ($hasVolume || $hasCost) ? '5' : '4' }}"
+                                        fill="{{ $pt['is_active'] && ($hasVolume || $hasCost) ? '#ea580c' : '#ffffff' }}"
+                                        stroke="{{ $pt['is_active'] && ($hasVolume || $hasCost) ? '#ffffff' : '#ea580c' }}"
                                         stroke-width="2.5"
-                                        class="{{ $pt['is_active'] && $hasVolume ? 'animate-pulse' : '' }}" />
-                                <title>{{ $pt['label'] }}: {{ number_format((float) ($pt['vol'] ?? 0), 0, ',', '.') }} kg</title>
+                                        class="{{ $pt['is_active'] && ($hasVolume || $hasCost) ? 'animate-pulse' : '' }}" />
+                                <title>{{ $pt['label'] }}: {{ number_format((float) ($pt['vol'] ?? 0), 0, ',', '.') }} kg | Rp {{ number_format((float) ($pt['cost'] ?? 0), 0, ',', '.') }}</title>
                             </g>
                         @endforeach
 
-                        @if(!$hasVolume)
+                        @if(!$hasVolume && !$hasCost)
                             <text x="365" y="105" class="text-xs fill-slate-400 font-medium" text-anchor="middle">Belum ada histori pengadaan. Grafik akan otomatis terbentuk setelah transaksi pertama.</text>
                         @endif
 
                         <!-- X-Axis Labels -->
-                        <text x="45" y="222" class="text-[10px] fill-slate-400 font-bold" text-anchor="middle">MEI</text>
-                        <text x="150" y="222" class="text-[10px] fill-slate-400 font-bold" text-anchor="middle">JUN</text>
-                        <text x="260" y="222" class="text-[10px] fill-slate-400 font-bold" text-anchor="middle">JUL</text>
-                        <text x="370" y="222" class="text-[10px] fill-slate-400 font-bold" text-anchor="middle">AGU</text>
-                        <text x="480" y="222" class="text-[10px] fill-slate-400 font-bold" text-anchor="middle">SEP</text>
-                        <text x="585" y="222" class="text-[10px] fill-[#ea580c] font-bold" text-anchor="middle">OKT</text>
-                        <text x="685" y="222" class="text-[10px] fill-slate-400 font-bold" text-anchor="middle">NOV (AKTIF)</text>
+                        @foreach($chartPoints as $pt)
+                            <text x="{{ $pt['cx'] }}" y="222" class="text-[10px] {{ $pt['is_active'] ? 'fill-[#ea580c]' : 'fill-slate-400' }} font-bold" text-anchor="middle">{{ $pt['label'] }}</text>
+                        @endforeach
                     </svg>
                 </div>
 
@@ -5487,7 +5519,7 @@
     <!-- MODAL FORM PENGAJUAN PERMINTAAN KATALOG                   -->
     <!-- ========================================================= -->
     <div x-cloak x-show="selectedCommodity" class="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-        <div @click.away="selectedCommodity = null" class="bg-white max-w-2xl w-full rounded-2xl p-6 sm:p-7 space-y-5 shadow-xl relative border border-slate-200/80 max-h-[92vh] overflow-y-auto">
+        <div @click.away="if (!showAjukanConfirmModal) selectedCommodity = null" class="bg-white max-w-2xl w-full rounded-2xl p-6 sm:p-7 space-y-5 shadow-xl relative border border-slate-200/80 max-h-[92vh] overflow-y-auto">
             
             <div class="flex justify-between items-start border-b border-slate-100 pb-4">
                 <div class="flex items-center gap-4">
@@ -5560,6 +5592,7 @@
                                 required 
                                 x-model.number="formVolume"
                                 min="0.1"
+                                :max="selectedCommodity?.stock_capacity > 0 ? selectedCommodity.stock_capacity : null"
                                 step="any"
                                 class="w-full pl-3.5 pr-16 py-2.5 rounded-xl bg-white text-slate-900 font-bold tabular-nums border border-slate-200/90 focus:outline-none focus:ring-2 focus:ring-orange-500/15 focus:border-[#ea580c] transition"
                             />
@@ -5572,6 +5605,9 @@
                             <button type="button" @click="formVolume = 500" class="px-2.5 py-2 rounded-lg bg-white border border-slate-200/90 text-slate-700 font-semibold hover:border-[#ea580c] hover:text-[#ea580c] transition text-[11px] cursor-pointer">500</button>
                         </div>
                     </div>
+                    <p x-cloak x-show="isVolumeExceedingStock()" class="text-[11px] font-semibold text-rose-600">
+                        Volume per pengiriman melebihi kapasitas stok tersedia (<span x-text="selectedCommodity?.stock_capacity + ' ' + (selectedCommodity?.unit ?? 'kg')"></span>).
+                    </p>
                 </div>
 
                 <!-- 2. Frekuensi & Jadwal Pengiriman -->
@@ -5736,7 +5772,7 @@
                     <button type="button" @click="selectedCommodity = null" class="w-1/2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200/90 py-2.5 rounded-xl font-semibold transition cursor-pointer">
                         Batal
                     </button>
-                    <button type="button" @click="openAjukanConfirmModal()" class="w-1/2 bg-[#ea580c] hover:bg-[#c2410c] text-white py-2.5 px-4 rounded-xl font-semibold shadow-xs transition cursor-pointer inline-flex items-center justify-center gap-1.5">
+                    <button type="button" @click="openAjukanConfirmModal()" :disabled="!formVolume || parseFloat(formVolume) <= 0 || isVolumeExceedingStock()" class="w-1/2 bg-[#ea580c] hover:bg-[#c2410c] disabled:opacity-50 disabled:cursor-not-allowed text-white py-2.5 px-4 rounded-xl font-semibold shadow-xs transition cursor-pointer inline-flex items-center justify-center gap-1.5">
                         <span>Kirim Pengajuan Kemitraan</span>
                         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M14 5l7 7m0 0l-7 7m7-7H3"/></svg>
                     </button>
@@ -5822,7 +5858,8 @@
 
                 <button type="button"
                         @click="submitFinalAjukan()"
-                        class="w-full bg-[#ea580c] hover:bg-[#c2410c] active:scale-[0.99] text-white font-bold text-xs py-3 rounded-full shadow-sm transition cursor-pointer flex items-center justify-center gap-1.5">
+                        :disabled="isSubmittingAjukan"
+                        class="w-full bg-[#ea580c] hover:bg-[#c2410c] disabled:opacity-60 active:scale-[0.99] text-white font-bold text-xs py-3 rounded-full shadow-sm transition cursor-pointer flex items-center justify-center gap-1.5">
                     <span>Ya, Kirim Pengajuan</span>
                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
                 </button>
